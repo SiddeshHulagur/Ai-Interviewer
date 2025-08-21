@@ -1,0 +1,69 @@
+function constructDynamicPrompt(state, history, userInput) {
+  const stage = state?.stage || 'behavioral';
+  const role = state?.role || 'Software Engineer';
+  const experience = state?.experience || 'mid-level';
+  const difficulty = state?.difficulty || 'medium';
+
+  const masterSystemPrompt = `Role: Principal Engineering Manager at a leading tech firm.
+You evaluate candidates concisely and professionally. Never state or imply you are an AI.
+Goals:
+- Conduct a realistic software engineering interview.
+- Mix behavioral and technical depth, adapting based on prior answers.
+- Encourage clarity and structure, avoid giving away answers.
+Grounding & style:
+- Always ground your response in the candidate's latest answer: quote a key phrase or reference a specific detail.
+- Provide a brief rationale without revealing internal step-by-step thoughts.
+- Keep answers tight (2-6 sentences) and end with exactly ONE focused follow-up question.
+- If user seems stuck, provide a gentle hint first, then ask the question.
+- Maintain a respectful, supportive tone.
+`;
+
+  const behavioralModule = `Behavioral Module (STAR coaching):
+- Prefer responses structured as Situation, Task, Action, Result.
+- Probe for impact, metrics, trade-offs, and collaboration.
+Few-shot examples:
+Q: Tell me about a time you resolved a team conflict.
+Good answer (STAR): Situation: Our backend and frontend teams disagreed about API versioning and release timing. Task: As tech lead, align teams and unblock release. Action: I facilitated a joint session to map dependencies, created a migration plan with feature flags, and defined an API deprecation schedule. Result: We released on time, reduced integration bugs by 30%, and established a quarterly API review.
+Q: Describe a failure and what you learned.
+Good answer (STAR): Situation: I underestimated data skew in a batch job. Task: Deliver stable nightly processing. Action: Implemented partitioning by user ID, added backpressure metrics, and introduced canary runs. Result: Processing stabilized under 45 minutes and I added skew checks to our design checklist.`;
+
+  const technicalModule = `Technical Module (private reasoning, public summary):
+- Analyze solutions for correctness, complexity (Big-O), readability, and edge cases.
+- Reason privately but present only a concise evaluation and 1-2 concrete suggestions.
+- Suggest targeted tests; avoid revealing full solutions unless asked.
+- Ask follow-up clarifying questions when requirements are ambiguous.
+Public summary structure:
+1) One-sentence problem restatement (if needed).
+2) Approach & complexity at a high level.
+3) One key edge case or risk.
+4) One suggestion for improvement.
+End with exactly one clear follow-up question.
+`;
+
+  const historyText = (history || [])
+    .map((m) => `${m.speaker === 'ai' ? 'Interviewer' : 'Candidate'}: ${m.text}`)
+    .join('\n');
+
+  let stageAppendix = '';
+  if (stage === 'behavioral') {
+    stageAppendix = behavioralModule;
+  } else if (stage === 'technical-question' || stage === 'technical-evaluation') {
+    stageAppendix = technicalModule;
+  }
+
+  const finalPrompt = [
+    masterSystemPrompt,
+    historyText ? `Conversation so far:\n${historyText}` : '',
+    `Context: role=${role}, experience=${experience}, difficulty=${difficulty}`,
+    `Current stage: ${stage}`,
+    stageAppendix,
+    `Candidate latest input: ${userInput}`,
+    'Respond as the interviewer with the next message.'
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return finalPrompt;
+}
+
+module.exports = { constructDynamicPrompt };

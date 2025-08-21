@@ -1,0 +1,17 @@
+{
+  "watch": ["server.js", "controllers", "models", "routes", "utils"],
+  "ignore": [
+    "client/*",
+    "client/**",
+    "client/node_modules/**",
+    "client/dist/**",
+    "node_modules/*",
+    "node_modules/**",
+    ".git/*",
+    ".git/**",
+    "*.log"
+  ],
+  "ext": "js json",
+  "delay": "200",
+  "legacyWatch": true
+}

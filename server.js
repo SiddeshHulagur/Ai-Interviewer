@@ -1,0 +1,155 @@
+require('dotenv').config({ override: true });
+const express = require('express');
+const mongoose = require('mongoose');
+const cors = require('cors');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+// zod not needed directly here; validation lives in utils/validation
+const cookieParser = require('cookie-parser');
+
+const interviewRoutes = require('./routes/interviewRoutes');
+const path = require('path');
+
+const app = express();
+
+// Security & parsers
+const corsOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+app.use(helmet({
+  contentSecurityPolicy: false,
+}));
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin) return cb(null, true); // allow curl/postman
+    if (corsOrigins.includes(origin)) return cb(null, true);
+    return cb(new Error('Not allowed by CORS'));
+  },
+  credentials: true,
+}));
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+
+// Rate limiting
+const limiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use('/api/', limiter);
+
+
+// Health check
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'AI Interviewer API',
+    env: {
+      mongoUriSet: Boolean(process.env.MONGO_URI),
+      geminiKeySet: Boolean(process.env.GEMINI_API_KEY),
+      ttsKeySet: Boolean(process.env.GEMINI_TTS_API_KEY),
+      codeSandboxKeySet: Boolean(process.env.CODESANDBOX_API_KEY),
+    },
+  });
+});
+
+// Routes
+app.use('/api/interview', interviewRoutes);
+app.use('/api/auth', require('./routes/authRoutes'));
+
+// Serve production client build when in production mode
+if (process.env.NODE_ENV === 'production') {
+  const distPath = path.join(__dirname, 'client', 'dist');
+  app.use(express.static(distPath));
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+}
+
+// DB connection (Cloud MongoDB / Atlas). If running tests you can supply MONGO_URI_TEST to isolate data.
+const MONGO_URI = (process.env.NODE_ENV === 'test'
+  ? (process.env.MONGO_URI_TEST || process.env.MONGO_URI || '')
+  : (process.env.MONGO_URI || '')).trim();
+function sanitizeMongoUri(raw) {
+  try {
+    const qIndex = raw.indexOf('?');
+    if (qIndex === -1) return raw;
+    const base = raw.substring(0, qIndex);
+    const q = raw.substring(qIndex + 1);
+    const parts = q.split('&').filter(Boolean);
+    const pairs = [];
+    for (const part of parts) {
+      const [k, v] = part.split('=');
+      if (k && v !== undefined && v !== '') pairs.push(`${k}=${v}`);
+    }
+    return pairs.length ? `${base}?${pairs.join('&')}` : base;
+  } catch {
+    return raw;
+  }
+}
+const MONGO_URI_SANITIZED = sanitizeMongoUri(MONGO_URI);
+// Establish connection directly to provided cloud URI
+(async () => {
+  if (!MONGO_URI_SANITIZED) {
+    console.warn('Warning: MONGO_URI not set. Set it in .env to enable persistence.');
+    return;
+  }
+  try {
+    await mongoose.connect(MONGO_URI_SANITIZED);
+    try {
+      const host = new URL(MONGO_URI_SANITIZED.replace('mongodb+srv://', 'http://')).host;
+      const hasQuery = MONGO_URI_SANITIZED.includes('?');
+      console.log(`MongoDB connected to ${host}${hasQuery ? ' (with query)' : ''}`);
+    } catch {
+      console.log('MongoDB connected');
+    }
+  } catch (err) {
+    console.error('MongoDB connection error:', err.message);
+  }
+})();
+
+const PORT = process.env.PORT || 5001;
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+}
+
+// Demo user seed (non-test) once connection established
+mongoose.connection.once('open', async () => {
+  try {
+    if (process.env.DEMO_USER_EMAIL && process.env.DEMO_USER_PASSWORD) {
+      const User = require('./models/User');
+      const bcrypt = require('bcryptjs');
+      const lower = process.env.DEMO_USER_EMAIL.toLowerCase();
+      let demo = await User.findOne({ email: lower });
+      if (!demo) {
+        const hash = await bcrypt.hash(process.env.DEMO_USER_PASSWORD, 10);
+        demo = await User.create({ email: lower, name: 'Demo User', passwordHash: hash, isOwner: false });
+        console.log('Demo user created:', lower);
+      }
+    }
+  } catch (e) {
+    console.warn('Demo user seed failed:', e.message);
+  }
+});
+
+// Lightweight endpoint to advertise demo availability (no password leak)
+app.get('/api/auth/demo-info', (_req, res) => {
+  if (process.env.DEMO_USER_EMAIL) {
+    return res.json({ ok: true, email: process.env.DEMO_USER_EMAIL });
+  }
+  return res.status(404).json({ ok: false, error: 'No demo configured' });
+});
+
+// Graceful test teardown helper to close mongoose to avoid open handle warnings
+if (process.env.NODE_ENV === 'test') {
+  if (!global.__AI_INTERVIEWER_MONGOOSE_CLEANUP__) {
+    global.__AI_INTERVIEWER_MONGOOSE_CLEANUP__ = true;
+    afterAll(async () => {
+      try { await mongoose.connection.close(); } catch { /* ignore */ }
+    });
+  }
+}
+
+module.exports = app;

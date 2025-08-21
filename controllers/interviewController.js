@@ -1,0 +1,456 @@
+const { constructDynamicPrompt } = require('../utils/promptConstructor');
+const InterviewSession = require('../models/InterviewSession');
+
+// Initialize Gemini client (use require to avoid experimental dynamic import flag issues in Jest)
+let genAI = null;
+function getGenAI() {
+  if (genAI) return genAI;
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    // In test or offline mode we skip initializing client.
+    if (process.env.NODE_ENV === 'test') return null;
+    throw new Error('GEMINI_API_KEY not set in environment');
+  }
+  // eslint-disable-next-line global-require
+  const { GoogleGenerativeAI } = require('@google/generative-ai');
+  genAI = new GoogleGenerativeAI(apiKey);
+  return genAI;
+}
+
+async function handleConversation(req, res) {
+  try {
+  const { userInput, conversationHistory: history, interviewState: state, userId } = req.validated || req.body || {};
+
+    if (!userInput) {
+      return res.status(400).json({ error: 'userInput is required' });
+    }
+
+    const prompt = constructDynamicPrompt(state || {}, history || [], userInput);
+
+    // Persist session (if userId provided)
+    let session = null;
+    if (userId) {
+      session = await InterviewSession.findOne({ userId, finalReport: { $exists: false } }).sort({ createdAt: -1 });
+      if (!session) {
+        session = await InterviewSession.create({ userId, interviewState: state || { stage: 'behavioral' } });
+      }
+      // Append user message now
+      session.conversationLog.push({ speaker: 'user', text: userInput });
+      session.interviewState = state || session.interviewState;
+      await session.save();
+    }
+
+    // Fallback for local dev without API key
+    if (!process.env.GEMINI_API_KEY) {
+      const followups = {
+        behavioral: 'Thanks for sharing. What was the measurable impact, and what would you do differently next time?',
+        'technical-question': 'Could you outline your approach and expected time/space complexity?',
+        'technical-evaluation': 'Let’s discuss edge cases and potential failure modes in your solution.'
+      };
+      const responseText = followups[state?.stage] || 'Understood. Tell me more about your decision-making process.';
+      if (session) {
+        session.conversationLog.push({ speaker: 'ai', text: responseText });
+        await session.save();
+      }
+      return res.json({ text: responseText, state, sessionId: session?._id });
+    }
+
+  const client = getGenAI();
+  if (!client) {
+    // offline/test fallback already handled earlier, but guard
+    return res.json({ text: 'Offline AI unavailable response.', state, sessionId: session?._id });
+  }
+    // Model choice can be parameterized; using a fast model for chat
+    const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+    // Generation settings tuned for thoughtful, grounded replies
+    const result = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.6,
+        topP: 0.9,
+        topK: 40,
+        maxOutputTokens: 400,
+        responseMimeType: 'text/plain',
+      },
+    });
+  const responseText = result?.response?.text?.() || 'I was unable to generate a response.';
+
+    // Integration point: technical evaluation sandbox
+    if (state?.stage === 'technical-evaluation') {
+      // In a future iteration, integrate with a code execution sandbox or grader API
+      // Example: send code to sandbox and append results to response
+    }
+    if (session) {
+      session.conversationLog.push({ speaker: 'ai', text: responseText });
+      session.interviewState = state || session.interviewState;
+      await session.save();
+    }
+    return res.json({ text: responseText, state, sessionId: session?._id });
+  } catch (err) {
+    console.error('handleConversation error:', err);
+    return res.status(500).json({ error: 'Failed to process conversation', details: err.message });
+  }
+}
+
+async function codeEval(req, res) {
+  try {
+  const { language = 'javascript', code, stdin = '', version } = req.validated || req.body || {};
+    if (!code) return res.status(400).json({ error: 'code is required' });
+    const { executeCode } = require('../utils/codeExecutor');
+    const result = await executeCode({ language, code, stdin, version });
+    return res.json(result);
+  } catch (err) {
+    console.error('codeEval error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to execute code', details: err.message });
+  }
+}
+
+async function codeReview(req, res) {
+  try {
+    const { language = 'javascript', code, context = '' } = req.validated || req.body || {};
+    if (!code) return res.status(400).json({ error: 'code is required' });
+
+    // Offline fallback
+    if (!process.env.GEMINI_API_KEY) {
+      return res.json({
+        ok: true,
+        review: 'Offline review: Consider adding edge case tests, improve variable naming clarity, and handle potential error paths. Provide time/space complexity and justify key trade-offs.',
+      });
+    }
+  const client = getGenAI();
+    const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const prompt = [
+      'You are a senior staff engineer performing a structured code review. Provide:',
+      '1) High-level summary',
+      '2) Correctness & edge cases (list)',
+      '3) Complexity & performance commentary',
+      '4) Readability & maintainability',
+      '5) Security & reliability concerns',
+      '6) Concrete prioritized recommendations (bullet list)',
+      'Be concise but specific. Use markdown sections.',
+      `Language: ${language}`,
+      context ? `Context: ${context}` : '',
+      '--- CODE START ---',
+      code,
+      '--- CODE END ---',
+    ].join('\n');
+    const result = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 600 },
+    });
+    const review = result?.response?.text?.() || 'No review generated.';
+    return res.json({ ok: true, review });
+  } catch (err) {
+    console.error('codeReview error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to review code', details: err.message });
+  }
+}
+
+async function finalizeInterview(req, res) {
+  try {
+  const { userId } = req.validated || req.body || {};
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+
+    const session = await InterviewSession.findOne({ userId, finalReport: { $exists: false } }).sort({ createdAt: -1 });
+    if (!session) return res.status(404).json({ error: 'No active session to finalize' });
+
+    const history = session.conversationLog.map((m) => ({ speaker: m.speaker, text: m.text }));
+    const ctx = session.interviewState || {};
+    const evaluationPrompt = [
+      'You are a principal engineering manager conducting a debrief. Produce:',
+      '1) A concise narrative evaluation.',
+      '2) A JSON rubric with numeric scores (0-5) for: communication, problemSolving, technicalDepth, testingEdgeCases, collaboration, ownership, overall. Include a recommendation string.',
+      '',
+      `Context: role=${ctx.role || 'Software Engineer'}, experience=${ctx.experience || 'mid-level'}, difficulty=${ctx.difficulty || 'medium'}`,
+      'Guidance: Consider role seniority when assessing depth; weigh testingEdgeCases higher for backend/data roles, communication higher for frontend roles. overall should be a reasoned aggregate, not a simple mean.',
+      '',
+      'Return output in two parts separated by the exact line ---RUBRIC--- where the second part is ONLY valid JSON.',
+      '',
+      'Conversation transcript:',
+      history.map((m) => `${m.speaker === 'ai' ? 'Interviewer' : 'Candidate'}: ${m.text}`).join('\n'),
+    ].join('\n');
+
+  let reportText = 'Evaluation unavailable.';
+  let rubric = null;
+    if (!process.env.GEMINI_API_KEY) {
+      reportText = 'Summary (offline): The candidate showed potential. Recommend focusing on clear STAR framing and deeper edge-case analysis. Recommendation: Leaning Hire.';
+    } else {
+      const client = await getGenAI();
+      if (!client) {
+        session.finalReport = reportText;
+        await session.save();
+        return res.json({ finalReport: reportText, rubric, sessionId: session._id });
+      }
+      const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
+      const result = await model.generateContent({
+        contents: [{ role: 'user', parts: [{ text: evaluationPrompt }] }],
+        generationConfig: {
+          temperature: 0.5,
+          topP: 0.9,
+          topK: 40,
+          maxOutputTokens: 600,
+          responseMimeType: 'text/plain',
+        },
+      });
+      const full = result?.response?.text?.() || '';
+      if (full) {
+        const split = full.split('\n---RUBRIC---\n');
+        reportText = split[0]?.trim() || reportText;
+        if (split[1]) {
+          try {
+            rubric = JSON.parse(split[1]);
+          } catch {
+            rubric = null;
+          }
+        }
+      }
+    }
+
+  session.finalReport = reportText;
+    await session.save();
+  return res.json({ finalReport: reportText, rubric, sessionId: session._id });
+  } catch (err) {
+    console.error('finalizeInterview error:', err);
+    return res.status(500).json({ error: 'Failed to finalize interview', details: err.message });
+  }
+}
+
+async function codeEvaluate(req, res) {
+  try {
+  const { userId, code } = req.validated || req.body || {};
+    if (!userId) return res.status(400).json({ error: 'userId required' });
+    if (!code) return res.status(400).json({ error: 'code required' });
+
+    const session = await InterviewSession.findOne({ userId, finalReport: { $exists: false } }).sort({ createdAt: -1 });
+    if (!session) return res.status(404).json({ error: 'No active session' });
+
+    // Find most recent AI technical-evaluation prompt/question
+    const reversed = [...session.conversationLog].reverse();
+    const lastTechnicalQuestion = reversed.find(m => m.speaker === 'ai' && /technical/i.test(session.interviewState?.stage || '')); // fallback simple
+    const questionText = lastTechnicalQuestion ? lastTechnicalQuestion.text : 'the current interview problem';
+
+    // Offline fallback
+    if (!process.env.GEMINI_API_KEY) {
+      return res.json({
+        ok: true,
+        evaluation: 'Offline evaluation: Provide time/space complexity, list at least 2 edge cases, add error handling, and ensure consistent naming. Include tests for empty / large inputs.'
+      });
+    }
+
+    const client = await getGenAI();
+    if (!client) {
+      return res.json({ ok: true, evaluation: { summary: 'Offline test evaluation', overall: { score: 3, recommendation: 'Proceed' } } });
+    }
+    const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const evalPrompt = [
+      'You are an expert interviewer evaluating a candidate solution. Produce a JSON object ONLY with keys:',
+      'summary: short plain language summary of what the code does relative to the prompt,',
+      'correctness: { score: 0-5, reasoning },',
+      'completeness: { score: 0-5, reasoning },',
+      'complexity: { time: string, space: string, notes: string },',
+      'edgeCases: array of strings (missing / handled),',
+      'bugsOrRisks: array of concise strings,',
+      'improvements: array of actionable suggestions ordered by impact,',
+      'overall: { score: 0-5, recommendation: string }',
+      'Be strict but fair. Return ONLY valid JSON.',
+      '',
+      'Interview Question / Context:',
+      questionText,
+      '--- CODE START ---',
+      code,
+      '--- CODE END ---'
+    ].join('\n');
+    const result = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: evalPrompt }] }],
+      generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 500 }
+    });
+    const raw = result?.response?.text?.() || '';
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch { /* attempt to salvage */
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (jsonMatch) { try { parsed = JSON.parse(jsonMatch[0]); } catch { /* ignore */ } }
+    }
+    if (!parsed) return res.status(500).json({ ok: false, error: 'Failed to parse evaluation', raw });
+    // Optional: append structured evaluation to session log
+    session.conversationLog.push({ speaker: 'ai', text: `[CODE_EVAL]\n${JSON.stringify(parsed)}` });
+    await session.save();
+    return res.json({ ok: true, evaluation: parsed });
+  } catch (err) {
+    console.error('codeEvaluate error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to evaluate code', details: err.message });
+  }
+}
+
+module.exports = { handleConversation, finalizeInterview, codeEval, codeReview, codeEvaluate };
+// Streamed conversation using fetch streaming (client) instead of EventSource
+async function handleConversationStream(req, res) {
+  try {
+    const { userInput, conversationHistory: history, interviewState: state, userId } = req.validated || req.body || {};
+    if (!userInput) {
+      res.status(400).set('Content-Type', 'text/plain; charset=utf-8');
+      return res.end('userInput is required');
+    }
+    const prompt = constructDynamicPrompt(state || {}, history || [], userInput);
+
+    // Prepare response headers for streaming
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+
+    // Persist session preliminarily
+    let session = null;
+    if (userId) {
+      session = await InterviewSession.findOne({ userId, finalReport: { $exists: false } }).sort({ createdAt: -1 });
+      if (!session) session = await InterviewSession.create({ userId, interviewState: state || { stage: 'behavioral' } });
+      session.conversationLog.push({ speaker: 'user', text: userInput });
+      session.interviewState = state || session.interviewState;
+      await session.save();
+    }
+
+    // No API key fallback: stream a canned line and end
+    if (!process.env.GEMINI_API_KEY) {
+      const followups = {
+        behavioral: 'Thanks for sharing. What was the measurable impact, and what would you do differently next time?',
+        'technical-question': 'Could you outline your approach and expected time/space complexity?',
+        'technical-evaluation': 'Let’s discuss edge cases and potential failure modes in your solution.',
+      };
+      const text = followups[state?.stage] || 'Understood. Tell me more about your decision-making process.';
+      res.write(text);
+      res.end();
+      if (session) {
+        session.conversationLog.push({ speaker: 'ai', text });
+        await session.save();
+      }
+      return;
+    }
+
+    let fullText = '';
+    try {
+      const client = await getGenAI();
+      const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
+      const stream = await model.generateContentStream({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.6,
+          topP: 0.9,
+          topK: 40,
+          maxOutputTokens: 400,
+          responseMimeType: 'text/plain',
+        },
+      });
+      for await (const chunk of stream.stream) {
+        const chunkText = chunk?.text() || '';
+        if (chunkText) {
+          fullText += chunkText;
+          res.write(chunkText);
+        }
+      }
+    } catch (modelErr) {
+      console.error('Streaming generation error:', modelErr);
+      if (!fullText) {
+        const fallback = 'I encountered an issue generating a streamed reply. Retrying briefly...';
+        res.write(fallback);
+        fullText = fallback;
+      }
+    } finally {
+      res.end();
+      if (session && fullText) {
+        session.conversationLog.push({ speaker: 'ai', text: fullText });
+        await session.save();
+      }
+    }
+  } catch (err) {
+    console.error('handleConversationStream fatal error:', err);
+    if (!res.headersSent) {
+      res.status(500).set('Content-Type', 'text/plain; charset=utf-8');
+      return res.end('[error] internal server error');
+    }
+  try { res.end(); } catch (e) { /* noop finalize stream */ }
+  }
+}
+
+module.exports.handleConversationStream = handleConversationStream;
+
+// End the current active session for a user by marking it closed
+async function endSession(req, res) {
+  try {
+    const { userId } = req.validated || req.body || {};
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+
+    const session = await InterviewSession.findOne({ userId, finalReport: { $exists: false } }).sort({ createdAt: -1 });
+    if (!session) return res.status(404).json({ error: 'No active session to end' });
+
+    session.finalReport = session.finalReport || 'Session ended by user.';
+    await session.save();
+    return res.json({ ok: true, sessionId: session._id });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to end session', details: err.message });
+  }
+}
+
+module.exports.endSession = endSession;
+
+// Session management endpoints
+async function listSessions(req, res) {
+  try {
+    const { userId } = req.query;
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+  const sessions = await InterviewSession.find({ userId }).sort({ createdAt: -1 }).select('_id title createdAt updatedAt interviewState finalReport');
+    return res.json({ sessions });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to list sessions', details: e.message });
+  }
+}
+
+async function getSession(req, res) {
+  try {
+    const { id } = req.params;
+    const session = await InterviewSession.findById(id);
+    if (!session) return res.status(404).json({ error: 'Not found' });
+    return res.json({ session });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to get session', details: e.message });
+  }
+}
+
+async function deleteSession(req, res) {
+  try {
+    const { id } = req.params;
+    await InterviewSession.findByIdAndDelete(id);
+    return res.json({ ok: true });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to delete session', details: e.message });
+  }
+}
+
+async function startSession(req, res) {
+  try {
+    const { userId, interviewState, title } = req.body || {};
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const session = await InterviewSession.create({ userId, title, interviewState: interviewState || { stage: 'behavioral' } });
+    return res.json({ ok: true, sessionId: session._id });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to start session', details: e.message });
+  }
+}
+
+module.exports.listSessions = listSessions;
+module.exports.getSession = getSession;
+module.exports.deleteSession = deleteSession;
+module.exports.startSession = startSession;
+
+async function renameSession(req, res) {
+  try {
+    const { id } = req.params;
+    const { title } = req.body || {};
+    if (!title) return res.status(400).json({ error: 'title is required' });
+    const session = await InterviewSession.findByIdAndUpdate(id, { title }, { new: true });
+    if (!session) return res.status(404).json({ error: 'Not found' });
+    return res.json({ ok: true, session });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to rename session', details: e.message });
+  }
+}
+
+module.exports.renameSession = renameSession;
