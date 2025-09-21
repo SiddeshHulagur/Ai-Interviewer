@@ -12,7 +12,7 @@
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "test": "cross-env NODE_ENV=test jest --runInBand",
     "build:client": "npm run build --prefix client",
-  "build": "npm --prefix client install && npm run build:client",
+  "build": "npm --prefix client install --include=dev && npm run build:client",
   "start": "cross-env NODE_ENV=production node server.js",
     "e2e": "playwright test",
     "lint": "eslint . --ext .js,.jsx",

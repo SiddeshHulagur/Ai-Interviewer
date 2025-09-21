@@ -167,13 +167,41 @@ app.get('/api/auth/demo-info', (_req, res) => {
 });
 
 // Graceful test teardown helper to close mongoose to avoid open handle warnings
-if (process.env.NODE_ENV === 'test') {
-  if (!global.__AI_INTERVIEWER_MONGOOSE_CLEANUP__) {
-    global.__AI_INTERVIEWER_MONGOOSE_CLEANUP__ = true;
-    afterAll(async () => {
-      try { await mongoose.connection.close(); } catch { /* ignore */ }
+if (process.env.NODE_ENV === 'production') {
+  const distPath = path.join(__dirname, 'client', 'dist');
+  const indexPath = path.join(distPath, 'index.html');
+  const hasIndex = fs.existsSync(indexPath);
+
+  if (hasIndex) {
+    // Serve hashed assets explicitly and do not fall through to SPA for missing files
+    app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true, fallthrough: false }));
+    app.use(express.static(distPath, { maxAge: '1y', immutable: true }));
+
+    // Optional: debug endpoint to list available assets (enable by setting DEBUG_ASSETS=1)
+    if (process.env.DEBUG_ASSETS === '1') {
+      app.get('/__debug/assets', (_req, res) => {
+        try {
+          const assetsDir = path.join(distPath, 'assets');
+          const files = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+          const indexHtml = fs.existsSync(indexPath);
+          res.json({ indexHtml, assetsCount: files.length, files });
+        } catch (e) {
+          res.status(500).json({ error: e.message });
+        }
+      });
+    }
+
+    app.get('*', (req, res) => {
+      // Prevent stale cached index.html pointing to old hashed assets
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+      res.sendFile(indexPath);
+    });
+  } else {
+    // Helpful message when build output is missing (render build misconfigured)
+    app.get('*', (_req, res) => {
+      res.status(503).send('Build not found. Ensure Render Build Command is "npm install && npm run build" and that the client builds to client/dist.');
     });
   }
 }
-
-module.exports = app;
