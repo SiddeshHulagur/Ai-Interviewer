@@ -21,7 +21,8 @@ const corsOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://l
 app.use(helmet({
   contentSecurityPolicy: false,
 }));
-app.use(cors({
+// Apply CORS only to API routes so static assets are not affected
+app.use('/api', cors({
   origin: (origin, cb) => {
     if (!origin) return cb(null, true); // allow curl/postman
     if (corsOrigins.includes(origin)) return cb(null, true);
