@@ -62,8 +62,14 @@ app.use('/api/auth', require('./routes/authRoutes'));
 // Serve production client build when in production mode
 if (process.env.NODE_ENV === 'production') {
   const distPath = path.join(__dirname, 'client', 'dist');
-  app.use(express.static(distPath));
+  // Serve hashed assets explicitly and do not fall through to SPA for missing files
+  app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true, fallthrough: false }));
+  app.use(express.static(distPath, { maxAge: '1y', immutable: true }));
   app.get('*', (req, res) => {
+    // Prevent stale cached index.html pointing to old hashed assets
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
     res.sendFile(path.join(distPath, 'index.html'));
   });
 }
