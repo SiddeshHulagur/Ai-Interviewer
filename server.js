@@ -9,6 +9,7 @@ const cookieParser = require('cookie-parser');
 
 const interviewRoutes = require('./routes/interviewRoutes');
 const path = require('path');
+const fs = require('fs');
 
 const app = express();
 
@@ -65,6 +66,20 @@ if (process.env.NODE_ENV === 'production') {
   // Serve hashed assets explicitly and do not fall through to SPA for missing files
   app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true, fallthrough: false }));
   app.use(express.static(distPath, { maxAge: '1y', immutable: true }));
+
+  // Optional: debug endpoint to list available assets (enable by setting DEBUG_ASSETS=1)
+  if (process.env.DEBUG_ASSETS === '1') {
+    app.get('/__debug/assets', (_req, res) => {
+      try {
+        const assetsDir = path.join(distPath, 'assets');
+        const files = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+        const indexHtml = fs.existsSync(path.join(distPath, 'index.html'));
+        res.json({ indexHtml, assetsCount: files.length, files });
+      } catch (e) {
+        res.status(500).json({ error: e.message });
+      }
+    });
+  }
   app.get('*', (req, res) => {
     // Prevent stale cached index.html pointing to old hashed assets
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
