@@ -63,7 +63,7 @@ app.use('/api/auth', require('./routes/authRoutes'));
 
 // Serve production client build when in production mode
 if (process.env.NODE_ENV === 'production') {
-  const distPath = path.join(__dirname, 'client', 'dist');
+  const distPath = path.join(__dirname, '..', 'frontend', 'dist');
   // Serve hashed assets explicitly and do not fall through to SPA for missing files
   app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true, fallthrough: false }));
   app.use(express.static(distPath, { maxAge: '1y', immutable: true }));
@@ -168,7 +168,7 @@ app.get('/api/auth/demo-info', (_req, res) => {
 
 // Graceful test teardown helper to close mongoose to avoid open handle warnings
 if (process.env.NODE_ENV === 'production') {
-  const distPath = path.join(__dirname, 'client', 'dist');
+  const distPath = path.join(__dirname, '..', 'frontend', 'dist');
   const indexPath = path.join(distPath, 'index.html');
   const hasIndex = fs.existsSync(indexPath);
 
@@ -201,7 +201,7 @@ if (process.env.NODE_ENV === 'production') {
   } else {
     // Helpful message when build output is missing (render build misconfigured)
     app.get('*', (_req, res) => {
-      res.status(503).send('Build not found. Ensure Render Build Command is "npm install && npm run build" and that the client builds to client/dist.');
+  res.status(503).send('Build not found. Ensure Render Build Command is "npm install && npm run build" and that the frontend builds to frontend/dist.');
     });
   }
 }

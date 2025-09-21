@@ -1,6 +1,6 @@
 const request = require('supertest');
-const app = require('../server');
-const User = require('../models/User');
+const app = require('../backend/server');
+const User = require('../backend/models/User');
 
 // Uses cloud Mongo (MONGO_URI or MONGO_URI_TEST). Ensure a test database URI is configured.
 

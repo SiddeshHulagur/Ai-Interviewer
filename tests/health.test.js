@@ -1,5 +1,5 @@
 const request = require('supertest');
-const app = require('../server');
+const app = require('../backend/server');
 
 describe('GET /api/health', () => {
   it('returns ok status and env flags', async () => {

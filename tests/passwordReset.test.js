@@ -1,5 +1,5 @@
 const request = require('supertest');
-const app = require('../server');
+const app = require('../backend/server');
 const User = require('../models/User');
 
 jest.setTimeout(15000);

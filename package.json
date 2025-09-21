@@ -2,18 +2,18 @@
   "name": "ai-interviewer",
   "private": true,
   "version": "0.0.1",
-  "main": "server.js",
+  "main": "backend/server.js",
   "engines": {
     "node": ">=18.17"
   },
   "scripts": {
-    "server": "nodemon --config nodemon.json server.js",
-    "client": "npm run dev --prefix client",
+  "server": "nodemon --config nodemon.json backend/server.js",
+  "client": "npm run dev --prefix frontend",
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "test": "cross-env NODE_ENV=test jest --runInBand",
-    "build:client": "npm run build --prefix client",
-  "build": "npm --prefix client install --include=dev && npm run build:client",
-  "start": "cross-env NODE_ENV=production node server.js",
+    "build:client": "npm run build --prefix frontend",
+    "build": "npm --prefix frontend install --include=dev && npm run build:client",
+    "start": "cross-env NODE_ENV=production node backend/server.js",
     "e2e": "playwright test",
     "lint": "eslint . --ext .js,.jsx",
     "format": "prettier -w ."
