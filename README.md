@@ -226,6 +226,30 @@ Recommended extras before production:
 - Add request ID middleware & structured JSON logs
 - Replace password reset console logging with email/SMS integration
 
+### Deploy to Render (One service)
+
+This repo is configured to deploy as a single Node web service on Render that builds the Vite client and serves it from Express.
+
+1) Fork or push this repo to GitHub.
+2) In Render Dashboard: New → Web Service → Connect the repo.
+3) Set:
+	- Build Command: `npm install && npm run build`
+	- Start Command: `npm run start`
+	- Health Check Path: `/api/health`
+4) Environment variables (copy from `.env.example`):
+	- `MONGO_URI` = your Atlas URI
+	- `GEMINI_API_KEY`, `GEMINI_TTS_API_KEY` (optional)
+	- `JUDGE0_API_URL`, `JUDGE0_RAPIDAPI_HOST`, `JUDGE0_RAPIDAPI_KEY` (optional)
+	- `CORS_ORIGINS` = https://your-app.onrender.com,http://localhost:5173
+	- You can omit `PORT` (Render sets it automatically)
+5) Deploy. After build completes, open the Render URL.
+
+Notes:
+- The API health endpoint is available at `/api/health`.
+- In production, Express serves `client/dist` for the SPA.
+
+Resume link: use the Render URL (e.g., `https://ai-interviewer.onrender.com`). Optionally add a QR code in your resume header.
+
 ---
 
 ## 12. Security Considerations

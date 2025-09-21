@@ -111,7 +111,9 @@ const MONGO_URI_SANITIZED = sanitizeMongoUri(MONGO_URI);
 })();
 
 const PORT = process.env.PORT || 5001;
-if (process.env.NODE_ENV !== 'test') {
+// Start the HTTP server only when this file is executed directly
+// (avoids starting during tests or when imported)
+if (require.main === module && process.env.NODE_ENV !== 'test') {
   app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
 }
 
