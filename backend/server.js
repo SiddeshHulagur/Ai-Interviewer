@@ -10,8 +10,41 @@ const cookieParser = require('cookie-parser');
 const interviewRoutes = require('./routes/interviewRoutes');
 const path = require('path');
 const fs = require('fs');
+const { spawnSync } = require('child_process');
 
 const app = express();
+
+// Resolve frontend dist once
+const FRONTEND_DIST = path.join(__dirname, '..', 'frontend', 'dist');
+
+// Optional: build frontend at runtime on cold start if dist is missing
+// Enable with env BUILD_FRONTEND_ON_START=1 (useful on Render if build step was misconfigured)
+function maybeBuildFrontend() {
+  try {
+    if (process.env.NODE_ENV !== 'production') return;
+    if (process.env.BUILD_FRONTEND_ON_START !== '1') return;
+    const indexPath = path.join(FRONTEND_DIST, 'index.html');
+    if (fs.existsSync(indexPath)) return; // already built
+    console.warn('[startup] frontend/dist missing; attempting runtime build (this may take a minute)');
+    // Ensure dev deps installed in frontend
+    const install = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--prefix', 'frontend', 'install', '--include=dev'], { stdio: 'inherit' });
+    if (install.status !== 0) {
+      console.error('Runtime install failed with code', install.status);
+      return;
+    }
+    const build = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build', '--prefix', 'frontend'], { stdio: 'inherit' });
+    if (build.status !== 0) {
+      console.error('Runtime build failed with code', build.status);
+    } else {
+      console.log('Runtime frontend build completed');
+    }
+  } catch (e) {
+    console.error('Runtime build error:', e.message);
+  }
+}
+
+// Try once on startup
+maybeBuildFrontend();
 
 // Security & parsers
 const corsOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174')
@@ -45,6 +78,7 @@ app.use('/api/', limiter);
 
 // Health check
 app.get('/api/health', (_req, res) => {
+  const hasDist = fs.existsSync(path.join(FRONTEND_DIST, 'index.html'));
   res.json({
     status: 'ok',
     service: 'AI Interviewer API',
@@ -53,6 +87,7 @@ app.get('/api/health', (_req, res) => {
       geminiKeySet: Boolean(process.env.GEMINI_API_KEY),
       ttsKeySet: Boolean(process.env.GEMINI_TTS_API_KEY),
       codeSandboxKeySet: Boolean(process.env.CODESANDBOX_API_KEY),
+      hasFrontendDist: hasDist,
     },
   });
 });
@@ -141,7 +176,7 @@ app.get('/api/auth/demo-info', (_req, res) => {
 
 // Graceful test teardown helper to close mongoose to avoid open handle warnings
 if (process.env.NODE_ENV === 'production') {
-  const distPath = path.join(__dirname, '..', 'frontend', 'dist');
+  const distPath = FRONTEND_DIST;
   const indexPath = path.join(distPath, 'index.html');
   const hasIndex = fs.existsSync(indexPath);
 
