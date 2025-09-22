@@ -61,34 +61,7 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/interview', interviewRoutes);
 app.use('/api/auth', require('./routes/authRoutes'));
 
-// Serve production client build when in production mode
-if (process.env.NODE_ENV === 'production') {
-  const distPath = path.join(__dirname, '..', 'frontend', 'dist');
-  // Serve hashed assets explicitly and do not fall through to SPA for missing files
-  app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true, fallthrough: false }));
-  app.use(express.static(distPath, { maxAge: '1y', immutable: true }));
-
-  // Optional: debug endpoint to list available assets (enable by setting DEBUG_ASSETS=1)
-  if (process.env.DEBUG_ASSETS === '1') {
-    app.get('/__debug/assets', (_req, res) => {
-      try {
-        const assetsDir = path.join(distPath, 'assets');
-        const files = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
-        const indexHtml = fs.existsSync(path.join(distPath, 'index.html'));
-        res.json({ indexHtml, assetsCount: files.length, files });
-      } catch (e) {
-        res.status(500).json({ error: e.message });
-      }
-    });
-  }
-  app.get('*', (req, res) => {
-    // Prevent stale cached index.html pointing to old hashed assets
-    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.set('Pragma', 'no-cache');
-    res.set('Expires', '0');
-    res.sendFile(path.join(distPath, 'index.html'));
-  });
-}
+// (Production static serving is configured later with a guard to avoid ENOENT when build is missing)
 
 // DB connection (Cloud MongoDB / Atlas). If running tests you can supply MONGO_URI_TEST to isolate data.
 const MONGO_URI = (process.env.NODE_ENV === 'test'
