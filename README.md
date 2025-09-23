@@ -44,9 +44,9 @@ A full‑stack AI powered technical & behavioral interview assistant providing:
 Prerequisites: Node.js 18+, MongoDB Atlas URI (or local Mongo), optional Google AI Studio key.
 
 ```bash
-# Install root + client dependencies
+# Install root + frontend dependencies
 npm install
-npm --prefix client install
+npm --prefix frontend install
 
 # Create .env (see section 2)
 # Run concurrent API + Vite dev servers
@@ -216,7 +216,7 @@ Determinism:
 
 ## 11. Production Build & Deployment Notes
 
-Build client: `npm run build:client` then start server with `NODE_ENV=production node server.js` (serves `client/dist`).
+Build frontend: `npm run build:client` then start server with `NODE_ENV=production node backend/server.js` (serves `frontend/dist`).
 
 Recommended extras before production:
 
@@ -228,25 +228,28 @@ Recommended extras before production:
 
 ### Deploy to Render (One service)
 
-This repo is configured to deploy as a single Node web service on Render that builds the Vite client and serves it from Express.
+This repo is configured to deploy as a single Node web service on Render that builds the Vite frontend and serves it from Express.
 
-1) Fork or push this repo to GitHub.
+1) Push this repo to GitHub.
 2) In Render Dashboard: New → Web Service → Connect the repo.
-3) Set:
+3) Set UI fields:
+	- Root Directory: leave blank (repo root)
 	- Build Command: `npm install && npm run build`
 	- Start Command: `npm run start`
 	- Health Check Path: `/api/health`
 4) Environment variables (copy from `.env.example`):
 	- `MONGO_URI` = your Atlas URI
 	- `GEMINI_API_KEY`, `GEMINI_TTS_API_KEY` (optional)
-	- `JUDGE0_API_URL`, `JUDGE0_RAPIDAPI_HOST`, `JUDGE0_RAPIDAPI_KEY` (optional)
-	- `CORS_ORIGINS` = https://your-app.onrender.com,http://localhost:5173
-	- You can omit `PORT` (Render sets it automatically)
+	- `CODESANDBOX_API_KEY` (optional)
+	- `NPM_CONFIG_PRODUCTION` = `false` (ensures Vite/devDeps are present during build)
+	- (Optional) `PRODUCTION` = `1` to mark cookies as `secure`
+	- Omit `PORT` (Render sets it automatically)
+	- `CORS_ORIGINS` only if hosting the frontend on a different domain (not needed for single-service deploy)
 5) Deploy. After build completes, open the Render URL.
 
 Notes:
-- The API health endpoint is available at `/api/health`.
-- In production, Express serves `client/dist` for the SPA.
+- The API health endpoint is available at `/api/health` and includes `hasFrontendDist` to verify the SPA build exists.
+- In production, Express serves `frontend/dist` for the SPA.
 
 Resume link: use the Render URL (e.g., `https://ai-interviewer.onrender.com`). Optionally add a QR code in your resume header.
 
