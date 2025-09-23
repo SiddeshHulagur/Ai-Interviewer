@@ -55,13 +55,34 @@ app.use(helmet({
   contentSecurityPolicy: false,
 }));
 // Apply CORS only to API routes so static assets are not affected
-app.use('/api', cors({
-  origin: (origin, cb) => {
-    if (!origin) return cb(null, true); // allow curl/postman
-    if (corsOrigins.includes(origin)) return cb(null, true);
-    return cb(new Error('Not allowed by CORS'));
-  },
-  credentials: true,
+// Use a dynamic delegate so that same-origin requests are always allowed in production
+app.use('/api', cors((req, callback) => {
+  try {
+    const origin = req.header('Origin');
+    // Default options (reflect origin when allowed)
+    const baseOptions = { credentials: true };
+
+    // No Origin header (curl/Postman/health) – allow
+    if (!origin) return callback(null, { ...baseOptions, origin: true });
+
+    // Allow explicit allowlist from env
+    if (corsOrigins.includes(origin)) return callback(null, { ...baseOptions, origin: true });
+
+    // Allow same-origin automatically: compare request Host with Origin host
+    try {
+      const o = new URL(origin);
+      const reqHost = req.headers.host; // includes host:port
+      if (reqHost && o.host === reqHost) {
+        return callback(null, { ...baseOptions, origin: true });
+      }
+    } catch {}
+
+    // Otherwise, block
+    return callback(new Error('Not allowed by CORS'));
+  } catch (e) {
+    // Fail-open on unexpected errors to avoid taking down the API
+    return callback(null, { origin: true, credentials: true });
+  }
 }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
