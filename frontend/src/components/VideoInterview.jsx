@@ -4,6 +4,7 @@ import CodeBlock from "./CodeBlock.jsx";
 import { usePersistentUserId } from "../hooks/usePersistentUserId";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "./ToastProvider.jsx";
+import { withBase } from '../utils/apiClient.js';
 
 // Simple feature detection for Web Speech APIs
 function getSpeechRecognition() {
@@ -137,7 +138,7 @@ export default function VideoInterview() {
 
   async function endSession() {
     try {
-      await fetch("/api/interview/end-session", {
+      await fetch(withBase("/api/interview/end-session"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: 'include',
@@ -152,7 +153,7 @@ export default function VideoInterview() {
   async function loadSessions() {
     try {
       const res = await fetch(
-        `/api/interview/sessions?userId=${encodeURIComponent(userId)}`,
+        withBase(`/api/interview/sessions?userId=${encodeURIComponent(userId)}`),
         { credentials: 'include' }
       );
       const data = await res.json();
@@ -166,7 +167,7 @@ export default function VideoInterview() {
 
   async function resumeSession(id) {
     try {
-  const res = await fetch(`/api/interview/sessions/${id}`, { credentials: 'include' });
+  const res = await fetch(withBase(`/api/interview/sessions/${id}`), { credentials: 'include' });
       const data = await res.json();
       const session = data.session;
       if (!session) return;
@@ -190,7 +191,7 @@ export default function VideoInterview() {
 
   async function deleteSessionById(id) {
     try {
-  await fetch(`/api/interview/sessions/${id}`, { method: "DELETE", credentials: 'include' });
+  await fetch(withBase(`/api/interview/sessions/${id}`), { method: "DELETE", credentials: 'include' });
       setSessions((prev) => prev.filter((s) => s._id !== id));
     } catch (e) {
       console.warn("Failed to delete session", e);
@@ -201,7 +202,7 @@ export default function VideoInterview() {
   async function renameSessionById(id) {
     if (!renameTitle.trim()) return;
     try {
-      await fetch(`/api/interview/sessions/${id}`, {
+      await fetch(withBase(`/api/interview/sessions/${id}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: 'include',
@@ -332,7 +333,7 @@ export default function VideoInterview() {
   async function nonStreamingRequest(payload){
     setStreaming(true);
     try {
-  const res=await fetch('/api/interview/converse',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify(payload)});
+  const res=await fetch(withBase('/api/interview/converse'),{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify(payload)});
       const data=await res.json();
       if(!res.ok) throw new Error(data?.error||'Request failed');
       const aiText=data.text||'No response.';
@@ -349,7 +350,7 @@ export default function VideoInterview() {
     const controller=new AbortController();
     abortControllerRef.current=controller;
     try {
-  const res=await fetch('/api/interview/converse-stream',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify(payload),signal:controller.signal});
+  const res=await fetch(withBase('/api/interview/converse-stream'),{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify(payload),signal:controller.signal});
       if(!res.ok||!res.body) throw new Error('Stream failed');
       const reader=res.body.getReader();
       const decoder=new TextDecoder('utf-8');
@@ -376,7 +377,7 @@ export default function VideoInterview() {
     setFinalReport("");
     setFinalRubric(null);
     try {
-      const res = await fetch("/api/interview/finalize", {
+      const res = await fetch(withBase("/api/interview/finalize"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: 'include',
@@ -402,7 +403,7 @@ export default function VideoInterview() {
     setCodeStderr("");
     setCodeMeta("");
     try {
-      const res = await fetch("/api/interview/code-eval", {
+      const res = await fetch(withBase("/api/interview/code-eval"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: 'include',
@@ -433,7 +434,7 @@ export default function VideoInterview() {
     setCodeReviewError("");
     setCodeReviewLoading(true);
     try {
-      const res = await fetch('/api/interview/code-review', {
+      const res = await fetch(withBase('/api/interview/code-review'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -453,7 +454,7 @@ export default function VideoInterview() {
     setCodeEvalResult(null);
     setCodeEvaluating(true);
     try {
-  const res = await fetch('/api/interview/code-evaluate',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({ userId: user?.id || userId, language: codeLang, code })});
+  const res = await fetch(withBase('/api/interview/code-evaluate'),{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({ userId: user?.id || userId, language: codeLang, code })});
       const data = await res.json();
       if(!res.ok) throw new Error(data?.error||'Failed');
       if(data.evaluation) setCodeEvalResult(data.evaluation); else throw new Error('No evaluation');

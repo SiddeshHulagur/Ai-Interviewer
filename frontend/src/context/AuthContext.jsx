@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import PropTypes from 'prop-types';
+import { apiFetch } from '../utils/apiClient.js';
 
 const AuthContext = createContext(null);
 
@@ -25,7 +26,7 @@ export function AuthProvider({ children }) {
     try {
       setLoading(true);
       setError(null);
-  const res = await fetch('/api/auth/me', { credentials: 'include' });
+  const res = await apiFetch('/api/auth/me', { credentials: 'include' });
       if (res.ok) {
         const data = await safeJson(res);
         setUser(data.user || null);
@@ -44,7 +45,7 @@ export function AuthProvider({ children }) {
   const login = useCallback(async (email, password) => {
     try {
       setError(null);
-  const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ email, password }) });
+  const res = await apiFetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ email, password }) });
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.error || 'Login failed');
       setUser(data.user || null);
@@ -58,7 +59,7 @@ export function AuthProvider({ children }) {
   const register = useCallback(async (email, name, password) => {
     try {
       setError(null);
-  const res = await fetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ email, name, password }) });
+  const res = await apiFetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ email, name, password }) });
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.error || 'Registration failed');
       await login(email, password);
@@ -71,7 +72,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     try {
-  await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+  await apiFetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
     } catch (e) {
       if (process.env.NODE_ENV !== 'production') {
         // eslint-disable-next-line no-console

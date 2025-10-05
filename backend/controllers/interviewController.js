@@ -17,13 +17,83 @@ function getGenAI() {
   return genAI;
 }
 
-const DEFAULT_MODEL_CANDIDATES = ['gemini-1.5-flash-latest', 'gemini-1.5-flash', 'gemini-pro'];
+const DEFAULT_MODEL_CANDIDATES = [
+  'gemini-1.5-flash-latest',
+  'gemini-1.5-flash',
+  'gemini-1.5-pro-latest',
+  'gemini-1.5-pro',
+  'gemini-1.0-pro',
+  'gemini-pro',
+];
 
-function resolveModelCandidates() {
-  if (process.env.GEMINI_MODEL) {
-    const explicit = process.env.GEMINI_MODEL.split(',').map((m) => m.trim()).filter(Boolean);
-    if (explicit.length) return explicit;
+function sanitizeModelName(name) {
+  if (typeof name !== 'string') return null;
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  return trimmed.startsWith('models/') ? trimmed.slice('models/'.length) : trimmed;
+}
+
+function dedupeModels(list) {
+  return [...new Set(list.filter(Boolean))];
+}
+
+function resolveEnvModels() {
+  if (!process.env.GEMINI_MODEL) return [];
+  return dedupeModels(
+    process.env.GEMINI_MODEL
+      .split(',')
+      .map((m) => sanitizeModelName(m))
+      .filter(Boolean),
+  );
+}
+
+let discoveredModels = null;
+let attemptedDiscovery = false;
+
+async function discoverModelCandidates(client) {
+  if (discoveredModels) return discoveredModels;
+  if (attemptedDiscovery) return null;
+  attemptedDiscovery = true;
+  try {
+    const iterable = client.listModels?.();
+    if (!iterable) return null;
+    const supportsContent = (model) => {
+      if (!model) return false;
+      const methods = model.supportedGenerationMethods || model?.supportedMethods;
+      if (!Array.isArray(methods)) return true;
+      return methods.some((method) => typeof method === 'string' && method.includes('generateContent'));
+    };
+    const found = [];
+    if (typeof iterable[Symbol.asyncIterator] === 'function') {
+      for await (const model of iterable) {
+        if (!supportsContent(model)) continue;
+        const sanitized = sanitizeModelName(model?.name);
+        if (sanitized) found.push(sanitized);
+      }
+    } else if (Array.isArray(iterable)) {
+      iterable.forEach((model) => {
+        if (!supportsContent(model)) return;
+        const sanitized = sanitizeModelName(model?.name);
+        if (sanitized) found.push(sanitized);
+      });
+    }
+    if (found.length) {
+      discoveredModels = dedupeModels([...found, ...DEFAULT_MODEL_CANDIDATES]);
+      return discoveredModels;
+    }
+  } catch (err) {
+    console.warn('[Gemini] Failed to list models:', err?.message || err);
   }
+  return null;
+}
+
+async function resolveModelCandidates(client) {
+  const fromEnv = resolveEnvModels();
+  if (fromEnv.length) {
+    return dedupeModels([...fromEnv, ...DEFAULT_MODEL_CANDIDATES]);
+  }
+  const discovered = await discoverModelCandidates(client);
+  if (discovered?.length) return discovered;
   return DEFAULT_MODEL_CANDIDATES;
 }
 
@@ -36,7 +106,7 @@ function isModelNotFoundError(err) {
 }
 
 async function runWithModel(client, executor) {
-  const candidates = resolveModelCandidates();
+  const candidates = await resolveModelCandidates(client);
   let lastError = null;
   for (let index = 0; index < candidates.length; index += 1) {
     const modelName = candidates[index];

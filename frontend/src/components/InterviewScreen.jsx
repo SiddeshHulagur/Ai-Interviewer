@@ -5,9 +5,15 @@ import { FiSend, FiMic, FiMicOff } from 'react-icons/fi';
 import { BsRobot, BsPerson } from 'react-icons/bs';
 import { usePersistentUserId } from '../hooks/usePersistentUserId';
 import { useAuth } from '../context/AuthContext.jsx';
+import { withBase, getBaseUrl } from '../utils/apiClient.js';
 
 const SpeechRecognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 import { useToast } from './ToastProvider.jsx';
+
+const axiosClient = axios.create({
+  baseURL: getBaseUrl() || '',
+  withCredentials: true,
+});
 
 export default function InterviewScreen() {
   const { show } = useToast();
@@ -76,9 +82,10 @@ export default function InterviewScreen() {
       if (useStreaming) {
         const aiId = Date.now() + 1;
         setMessages((prev) => [...prev, { speaker: 'ai', text: '', timestamp: aiId }]);
-        const resp = await fetch('/api/interview/converse-stream', {
+        const resp = await fetch(withBase('/api/interview/converse-stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
           body: JSON.stringify({
             userInput: text,
             conversationHistory: newMessages,
@@ -100,7 +107,7 @@ export default function InterviewScreen() {
             setMessages((prev) => prev.map((m) => (m.timestamp === aiId ? { ...m, text: accum } : m)));
         }
       } else {
-  const resp = await axios.post('/api/interview/converse', { userInput: text, conversationHistory: newMessages, interviewState, userId: user?.id || userId });
+  const resp = await axiosClient.post('/api/interview/converse', { userInput: text, conversationHistory: newMessages, interviewState, userId: user?.id || userId });
         const aiText = resp?.data?.text || 'No response received.';
         setMessages((prev) => [...prev, { speaker: 'ai', text: aiText, timestamp: Date.now() }]);
         if (resp?.data?.state) setInterviewState(resp.data.state);
@@ -149,7 +156,7 @@ export default function InterviewScreen() {
 
   async function handleFinalize() {
     try {
-  const resp = await axios.post('/api/interview/finalize', { userId: user?.id || userId });
+  const resp = await axiosClient.post('/api/interview/finalize', { userId: user?.id || userId });
   setFinalReport(resp?.data?.finalReport || 'No report available.');
   setFinalRubric(resp?.data?.rubric || null);
     } catch (e) {
@@ -161,7 +168,7 @@ export default function InterviewScreen() {
 
   async function loadSessions() {
     try {
-  const resp = await axios.get('/api/interview/sessions', { params: { userId: user?.id || userId } });
+  const resp = await axiosClient.get('/api/interview/sessions', { params: { userId: user?.id || userId } });
       setSessions(resp.data?.sessions || []);
     } catch (e) {
   // eslint-disable-next-line no-console
@@ -172,7 +179,7 @@ export default function InterviewScreen() {
 
   async function resumeSession(id) {
     try {
-      const resp = await axios.get(`/api/interview/sessions/${id}`);
+  const resp = await axiosClient.get(`/api/interview/sessions/${id}`);
       const session = resp.data?.session;
       if (!session) return;
       setMessages(session.conversationLog?.map((m) => ({ speaker: m.speaker, text: m.text, timestamp: new Date(m.timestamp).getTime() })) || []);
@@ -188,7 +195,7 @@ export default function InterviewScreen() {
 
   async function deleteSessionById(id) {
     try {
-      await axios.delete(`/api/interview/sessions/${id}`);
+  await axiosClient.delete(`/api/interview/sessions/${id}`);
       setSessions((prev) => prev.filter((s) => s._id !== id));
     } catch (e) {
       // eslint-disable-next-line no-console
@@ -200,7 +207,7 @@ export default function InterviewScreen() {
   async function renameSessionById(id) {
     try {
       if (!renameTitle.trim()) return;
-      await axios.patch(`/api/interview/sessions/${id}`, { title: renameTitle.trim() });
+  await axiosClient.patch(`/api/interview/sessions/${id}`, { title: renameTitle.trim() });
       setSessions((prev) => prev.map((s) => (s._id === id ? { ...s, title: renameTitle.trim() } : s)));
       setRenamingId(null);
       setRenameTitle('');
@@ -213,7 +220,7 @@ export default function InterviewScreen() {
 
   async function handleEndSession() {
     try {
-  await axios.post('/api/interview/end-session', { userId: user?.id || userId });
+  await axiosClient.post('/api/interview/end-session', { userId: user?.id || userId });
     } catch {
       // ignore errors
     }
@@ -228,7 +235,7 @@ export default function InterviewScreen() {
     setCodeStderr('');
     setCodeMeta('');
     try {
-      const resp = await axios.post('/api/interview/code-eval', {
+      const resp = await axiosClient.post('/api/interview/code-eval', {
         language: codeLang,
         code,
       });
@@ -256,7 +263,7 @@ export default function InterviewScreen() {
     setCodeReviewError('');
     setCodeReviewLoading(true);
     try {
-      const resp = await axios.post('/api/interview/code-review', { language: codeLang, code, context: 'technical-evaluation' });
+  const resp = await axiosClient.post('/api/interview/code-review', { language: codeLang, code, context: 'technical-evaluation' });
       if (resp.data?.review) setCodeReview(resp.data.review);
       else throw new Error(resp.data?.error || 'No review produced');
     } catch (e) {
@@ -270,7 +277,7 @@ export default function InterviewScreen() {
     setCodeEvalResult(null);
     setCodeEvaluating(true);
     try {
-      const resp = await axios.post('/api/interview/code-evaluate', { userId: user?.id || userId, language: codeLang, code });
+  const resp = await axiosClient.post('/api/interview/code-evaluate', { userId: user?.id || userId, language: codeLang, code });
       if (resp.data?.evaluation) setCodeEvalResult(resp.data.evaluation);
       else throw new Error(resp.data?.error || 'No evaluation');
     } catch (e) {
