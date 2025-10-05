@@ -602,49 +602,108 @@ async function handleConversationStream(req, res) {
     }
 
     let fullText = '';
+    const requestPayload = {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.6,
+        topP: 0.9,
+        topK: 40,
+        maxOutputTokens: 400,
+        responseMimeType: 'text/plain',
+      },
+    };
+    let aggregatePromise = null;
+    let aggregatedResponse = null;
+    let activeModel = null;
+
     try {
       const client = await getGenAI();
       if (!client) {
         const fallbackText = pickFallbackResponse(state);
         res.write(fallbackText);
         fullText = fallbackText;
-        return;
-      }
-      const { result: stream, reason } = await runWithModel(client, (model) => model.generateContentStream({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.6,
-          topP: 0.9,
-          topK: 40,
-          maxOutputTokens: 400,
-          responseMimeType: 'text/plain',
-        },
-      }));
-      if (!stream) {
-        const fallbackText = pickFallbackResponse(state);
-        console.warn(`[Gemini] No streaming model available (reason=${reason || 'unknown'}). Using fallback response.`);
-        res.write(fallbackText);
-        fullText = fallbackText;
-        return;
-      }
-      for await (const chunk of stream.stream) {
-        const chunkText = chunk?.text() || '';
-        if (chunkText) {
-          fullText += chunkText;
-          res.write(chunkText);
+      } else {
+        const { result: streamBundle, reason } = await runWithModel(client, async (model) => ({
+          model,
+          streamResult: await model.generateContentStream(requestPayload),
+        }));
+        if (!streamBundle) {
+          const fallbackText = pickFallbackResponse(state);
+          console.warn(`[Gemini] No streaming model available (reason=${reason || 'unknown'}). Using fallback response.`);
+          res.write(fallbackText);
+          fullText = fallbackText;
+        } else {
+          const { streamResult, model: bundleModel } = streamBundle;
+          activeModel = bundleModel;
+          aggregatePromise = streamResult?.response
+            ? streamResult.response
+                .then((response) => {
+                  aggregatedResponse = response;
+                  return response;
+                })
+                .catch((err) => {
+                  console.warn('[Gemini] Stream aggregate failed:', err?.message || err);
+                  return null;
+                })
+            : null;
+          if (!streamResult?.stream) {
+            throw new Error('Missing stream iterator from Gemini response');
+          }
+          for await (const chunk of streamResult.stream) {
+            const chunkText = chunk?.text?.() || '';
+            if (chunkText) {
+              fullText += chunkText;
+              res.write(chunkText);
+            }
+          }
         }
       }
     } catch (modelErr) {
       console.error('Streaming generation error:', modelErr);
+      if (activeModel) {
+        try {
+          const retry = await activeModel.generateContent(requestPayload);
+          const retryText = retry?.response?.text?.() || '';
+          if (retryText) {
+            const remaining = retryText.slice(fullText.length);
+            if (remaining) {
+              res.write(remaining);
+              fullText = retryText;
+            }
+          }
+        } catch (retryErr) {
+          console.error('Fallback non-streaming generation failed:', retryErr);
+        }
+      }
       if (!fullText) {
         const fallbackText = pickFallbackResponse(state);
         res.write(fallbackText);
         fullText = fallbackText;
       }
-    } finally {
-      res.end();
-      await persistAiMessage(session, fullText, state);
     }
+
+    if (aggregatePromise) {
+      try {
+        const aggregated = aggregatedResponse || await aggregatePromise;
+        const finalText = aggregated?.text?.() || '';
+        if (finalText && finalText.length > fullText.length) {
+          const remainder = finalText.slice(fullText.length);
+          if (remainder) {
+            res.write(remainder);
+            fullText = finalText;
+          }
+        }
+        const finishReason = aggregated?.candidates?.[0]?.finishReason;
+        if (finishReason && finishReason !== 'STOP') {
+          console.warn(`[Gemini] Stream finished with reason=${finishReason}. Response length=${finalText.length}`);
+        }
+      } catch (aggErr) {
+        console.warn('Failed to finalize aggregated Gemini response:', aggErr?.message || aggErr);
+      }
+    }
+
+    res.end();
+    await persistAiMessage(session, fullText, state);
   } catch (err) {
     console.error('handleConversationStream fatal error:', err);
     if (!res.headersSent) {
