@@ -17,6 +17,48 @@ function getGenAI() {
   return genAI;
 }
 
+const DEFAULT_MODEL_CANDIDATES = ['gemini-1.5-flash-latest', 'gemini-1.5-flash', 'gemini-pro'];
+
+function resolveModelCandidates() {
+  if (process.env.GEMINI_MODEL) {
+    const explicit = process.env.GEMINI_MODEL.split(',').map((m) => m.trim()).filter(Boolean);
+    if (explicit.length) return explicit;
+  }
+  return DEFAULT_MODEL_CANDIDATES;
+}
+
+function isModelNotFoundError(err) {
+  if (!err) return false;
+  const status = err.status || err.code || err?.response?.status;
+  if (status === 404) return true;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('404') || (msg.includes('not found') && msg.includes('model'));
+}
+
+async function runWithModel(client, executor) {
+  const candidates = resolveModelCandidates();
+  let lastError = null;
+  for (let index = 0; index < candidates.length; index += 1) {
+    const modelName = candidates[index];
+    try {
+      const model = client.getGenerativeModel({ model: modelName });
+      const result = await executor(model, modelName);
+      if (index > 0) {
+        console.warn(`[Gemini] Falling back to model ${modelName}`);
+      }
+      return { result, modelName };
+    } catch (err) {
+      lastError = err;
+      if (isModelNotFoundError(err)) {
+        console.warn(`[Gemini] Model ${modelName} unavailable (${err?.message || err}). Trying next fallback.`);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError || new Error('No supported Gemini model available.');
+}
+
 async function handleConversation(req, res) {
   try {
   const { userInput, conversationHistory: history, interviewState: state, userId } = req.validated || req.body || {};
@@ -60,11 +102,9 @@ async function handleConversation(req, res) {
     // offline/test fallback already handled earlier, but guard
     return res.json({ text: 'Offline AI unavailable response.', state, sessionId: session?._id });
   }
-    // Model choice can be parameterized; using a fast model for chat
-    const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
 
     // Generation settings tuned for thoughtful, grounded replies
-    const result = await model.generateContent({
+    const { result } = await runWithModel(client, (model) => model.generateContent({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: 0.6,
@@ -73,7 +113,7 @@ async function handleConversation(req, res) {
         maxOutputTokens: 400,
         responseMimeType: 'text/plain',
       },
-    });
+    }));
   const responseText = result?.response?.text?.() || 'I was unable to generate a response.';
 
     // Integration point: technical evaluation sandbox
@@ -119,7 +159,6 @@ async function codeReview(req, res) {
       });
     }
   const client = getGenAI();
-    const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
     const prompt = [
       'You are a senior staff engineer performing a structured code review. Provide:',
       '1) High-level summary',
@@ -135,10 +174,10 @@ async function codeReview(req, res) {
       code,
       '--- CODE END ---',
     ].join('\n');
-    const result = await model.generateContent({
+    const { result } = await runWithModel(client, (model) => model.generateContent({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 600 },
-    });
+    }));
     const review = result?.response?.text?.() || 'No review generated.';
     return res.json({ ok: true, review });
   } catch (err) {
@@ -182,8 +221,7 @@ async function finalizeInterview(req, res) {
         await session.save();
         return res.json({ finalReport: reportText, rubric, sessionId: session._id });
       }
-      const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
-      const result = await model.generateContent({
+      const { result } = await runWithModel(client, (model) => model.generateContent({
         contents: [{ role: 'user', parts: [{ text: evaluationPrompt }] }],
         generationConfig: {
           temperature: 0.5,
@@ -192,7 +230,7 @@ async function finalizeInterview(req, res) {
           maxOutputTokens: 600,
           responseMimeType: 'text/plain',
         },
-      });
+      }));
       const full = result?.response?.text?.() || '';
       if (full) {
         const split = full.split('\n---RUBRIC---\n');
@@ -242,7 +280,6 @@ async function codeEvaluate(req, res) {
     if (!client) {
       return res.json({ ok: true, evaluation: { summary: 'Offline test evaluation', overall: { score: 3, recommendation: 'Proceed' } } });
     }
-    const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
     const evalPrompt = [
       'You are an expert interviewer evaluating a candidate solution. Produce a JSON object ONLY with keys:',
       'summary: short plain language summary of what the code does relative to the prompt,',
@@ -261,10 +298,10 @@ async function codeEvaluate(req, res) {
       code,
       '--- CODE END ---'
     ].join('\n');
-    const result = await model.generateContent({
+    const { result } = await runWithModel(client, (model) => model.generateContent({
       contents: [{ role: 'user', parts: [{ text: evalPrompt }] }],
       generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 500 }
-    });
+    }));
     const raw = result?.response?.text?.() || '';
     let parsed = null;
     try { parsed = JSON.parse(raw); } catch { /* attempt to salvage */
@@ -328,8 +365,7 @@ async function handleConversationStream(req, res) {
     let fullText = '';
     try {
       const client = await getGenAI();
-      const model = client.getGenerativeModel({ model: 'gemini-1.5-flash' });
-      const stream = await model.generateContentStream({
+      const { result: stream } = await runWithModel(client, (model) => model.generateContentStream({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.6,
@@ -338,7 +374,7 @@ async function handleConversationStream(req, res) {
           maxOutputTokens: 400,
           responseMimeType: 'text/plain',
         },
-      });
+      }));
       for await (const chunk of stream.stream) {
         const chunkText = chunk?.text() || '';
         if (chunkText) {

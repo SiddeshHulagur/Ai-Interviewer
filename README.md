@@ -73,6 +73,7 @@ MONGO_URI=mongodb+srv://<user>:<pass>@cluster0.xxxxx.mongodb.net/ai-interviewer?
 MONGO_URI_TEST=
 JWT_SECRET=change-me
 GEMINI_API_KEY=your-google-ai-studio-key
+GEMINI_MODEL=gemini-1.5-flash-latest
 # Optional future integrations
 JUDGE0_API_URL=
 JUDGE0_RAPIDAPI_KEY=
@@ -84,6 +85,7 @@ CORS_ORIGINS=http://localhost:5173
 Notes:
 
 - Leave `GEMINI_API_KEY` blank for offline fallback (tests override to blank automatically).
+- `GEMINI_MODEL` is optional; provide a single model or comma-separated list (e.g. `gemini-1.5-flash-latest,gemini-pro`) to control fallback order.
 - Provide `MONGO_URI_TEST` for isolated test database.
 
 ---
@@ -285,6 +287,7 @@ Resume link: use the Render URL (e.g., `https://ai-interviewer.onrender.com`). O
 
 | Issue | Cause | Fix |
 |-------|-------|-----|
+| 404 streaming error for `models/gemini-1.5-flash` | Region/API version without that model | Set `GEMINI_MODEL` to an available option (default now falls back to `gemini-1.5-flash-latest`, `gemini-pro`) |
 | 500 on AI endpoints | Missing GEMINI_API_KEY | Set key or rely on offline fallback |
 | Password reset 400 | Token expired / mismatch | Re‑request token; ensure within 30 min |
 | Tests hang | Open Mongo connection | Ensure jest uses provided setup (already handled) |
