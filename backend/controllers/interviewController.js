@@ -17,6 +17,26 @@ function getGenAI() {
   return genAI;
 }
 
+const FALLBACK_PROMPTS = {
+  behavioral: 'Thanks for sharing. What was the measurable impact, and what would you do differently next time?',
+  'technical-question': 'Could you outline your approach and expected time/space complexity?',
+  'technical-evaluation': 'Let’s discuss edge cases and potential failure modes in your solution.',
+};
+const OFFLINE_REVIEW_TEXT = 'Offline review: Consider adding edge case tests, improve variable naming clarity, and handle potential error paths. Provide time/space complexity and justify key trade-offs.';
+const OFFLINE_FINAL_REPORT_TEXT = 'Summary (offline): The candidate showed potential. Recommend focusing on clear STAR framing and deeper edge-case analysis. Recommendation: Leaning Hire.';
+const OFFLINE_CODE_EVAL_TEXT = 'Offline evaluation: Provide time/space complexity, list at least 2 edge cases, add error handling, and ensure consistent naming. Include tests for empty / large inputs.';
+
+function pickFallbackResponse(state) {
+  return FALLBACK_PROMPTS[state?.stage] || 'Understood. Tell me more about your decision-making process.';
+}
+
+async function persistAiMessage(session, text, state) {
+  if (!session || !text) return;
+  session.conversationLog.push({ speaker: 'ai', text });
+  session.interviewState = state || session.interviewState;
+  await session.save();
+}
+
 const DEFAULT_MODEL_CANDIDATES = [
   'gemini-1.5-flash-latest',
   'gemini-1.5-flash',
@@ -108,6 +128,8 @@ function isModelNotFoundError(err) {
 async function runWithModel(client, executor) {
   const candidates = await resolveModelCandidates(client);
   let lastError = null;
+  let notFoundAttempts = 0;
+  const totalCandidates = candidates.length;
   for (let index = 0; index < candidates.length; index += 1) {
     const modelName = candidates[index];
     try {
@@ -120,11 +142,15 @@ async function runWithModel(client, executor) {
     } catch (err) {
       lastError = err;
       if (isModelNotFoundError(err)) {
+        notFoundAttempts += 1;
         console.warn(`[Gemini] Model ${modelName} unavailable (${err?.message || err}). Trying next fallback.`);
         continue;
       }
       throw err;
     }
+  }
+  if (notFoundAttempts === totalCandidates) {
+    return { result: null, modelName: null, error: lastError, reason: 'model-not-found' };
   }
   throw lastError || new Error('No supported Gemini model available.');
 }
@@ -154,16 +180,8 @@ async function handleConversation(req, res) {
 
     // Fallback for local dev without API key
     if (!process.env.GEMINI_API_KEY) {
-      const followups = {
-        behavioral: 'Thanks for sharing. What was the measurable impact, and what would you do differently next time?',
-        'technical-question': 'Could you outline your approach and expected time/space complexity?',
-        'technical-evaluation': 'Let’s discuss edge cases and potential failure modes in your solution.'
-      };
-      const responseText = followups[state?.stage] || 'Understood. Tell me more about your decision-making process.';
-      if (session) {
-        session.conversationLog.push({ speaker: 'ai', text: responseText });
-        await session.save();
-      }
+      const responseText = pickFallbackResponse(state);
+      await persistAiMessage(session, responseText, state);
       return res.json({ text: responseText, state, sessionId: session?._id });
     }
 
@@ -174,7 +192,7 @@ async function handleConversation(req, res) {
   }
 
     // Generation settings tuned for thoughtful, grounded replies
-    const { result } = await runWithModel(client, (model) => model.generateContent({
+    const { result, reason } = await runWithModel(client, (model) => model.generateContent({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: 0.6,
@@ -184,6 +202,12 @@ async function handleConversation(req, res) {
         responseMimeType: 'text/plain',
       },
     }));
+  if (!result) {
+    const fallbackText = pickFallbackResponse(state);
+    console.warn(`[Gemini] No available model (reason=${reason || 'unknown'}). Using canned follow-up.`);
+    await persistAiMessage(session, fallbackText, state);
+    return res.json({ text: fallbackText, state, sessionId: session?._id });
+  }
   const responseText = result?.response?.text?.() || 'I was unable to generate a response.';
 
     // Integration point: technical evaluation sandbox
@@ -191,11 +215,7 @@ async function handleConversation(req, res) {
       // In a future iteration, integrate with a code execution sandbox or grader API
       // Example: send code to sandbox and append results to response
     }
-    if (session) {
-      session.conversationLog.push({ speaker: 'ai', text: responseText });
-      session.interviewState = state || session.interviewState;
-      await session.save();
-    }
+    await persistAiMessage(session, responseText, state);
     return res.json({ text: responseText, state, sessionId: session?._id });
   } catch (err) {
     console.error('handleConversation error:', err);
@@ -223,10 +243,7 @@ async function codeReview(req, res) {
 
     // Offline fallback
     if (!process.env.GEMINI_API_KEY) {
-      return res.json({
-        ok: true,
-        review: 'Offline review: Consider adding edge case tests, improve variable naming clarity, and handle potential error paths. Provide time/space complexity and justify key trade-offs.',
-      });
+      return res.json({ ok: true, review: OFFLINE_REVIEW_TEXT });
     }
   const client = getGenAI();
     const prompt = [
@@ -244,10 +261,14 @@ async function codeReview(req, res) {
       code,
       '--- CODE END ---',
     ].join('\n');
-    const { result } = await runWithModel(client, (model) => model.generateContent({
+    const { result, reason } = await runWithModel(client, (model) => model.generateContent({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 600 },
     }));
+    if (!result) {
+      console.warn(`[Gemini] No review model available (reason=${reason || 'unknown'}). Returning offline guidance.`);
+      return res.json({ ok: true, review: OFFLINE_REVIEW_TEXT });
+    }
     const review = result?.response?.text?.() || 'No review generated.';
     return res.json({ ok: true, review });
   } catch (err) {
@@ -283,7 +304,7 @@ async function finalizeInterview(req, res) {
   let reportText = 'Evaluation unavailable.';
   let rubric = null;
     if (!process.env.GEMINI_API_KEY) {
-      reportText = 'Summary (offline): The candidate showed potential. Recommend focusing on clear STAR framing and deeper edge-case analysis. Recommendation: Leaning Hire.';
+      reportText = OFFLINE_FINAL_REPORT_TEXT;
     } else {
       const client = await getGenAI();
       if (!client) {
@@ -291,7 +312,7 @@ async function finalizeInterview(req, res) {
         await session.save();
         return res.json({ finalReport: reportText, rubric, sessionId: session._id });
       }
-      const { result } = await runWithModel(client, (model) => model.generateContent({
+      const { result, reason } = await runWithModel(client, (model) => model.generateContent({
         contents: [{ role: 'user', parts: [{ text: evaluationPrompt }] }],
         generationConfig: {
           temperature: 0.5,
@@ -301,6 +322,10 @@ async function finalizeInterview(req, res) {
           responseMimeType: 'text/plain',
         },
       }));
+      if (!result) {
+        console.warn(`[Gemini] No finalize model available (reason=${reason || 'unknown'}). Using offline final report.`);
+        reportText = OFFLINE_FINAL_REPORT_TEXT;
+      } else {
       const full = result?.response?.text?.() || '';
       if (full) {
         const split = full.split('\n---RUBRIC---\n');
@@ -312,6 +337,7 @@ async function finalizeInterview(req, res) {
             rubric = null;
           }
         }
+      }
       }
     }
 
@@ -340,10 +366,7 @@ async function codeEvaluate(req, res) {
 
     // Offline fallback
     if (!process.env.GEMINI_API_KEY) {
-      return res.json({
-        ok: true,
-        evaluation: 'Offline evaluation: Provide time/space complexity, list at least 2 edge cases, add error handling, and ensure consistent naming. Include tests for empty / large inputs.'
-      });
+      return res.json({ ok: true, evaluation: OFFLINE_CODE_EVAL_TEXT });
     }
 
     const client = await getGenAI();
@@ -368,10 +391,14 @@ async function codeEvaluate(req, res) {
       code,
       '--- CODE END ---'
     ].join('\n');
-    const { result } = await runWithModel(client, (model) => model.generateContent({
+    const { result, reason } = await runWithModel(client, (model) => model.generateContent({
       contents: [{ role: 'user', parts: [{ text: evalPrompt }] }],
       generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 500 }
     }));
+    if (!result) {
+      console.warn(`[Gemini] No evaluation model available (reason=${reason || 'unknown'}). Returning offline evaluation.`);
+      return res.json({ ok: true, evaluation: OFFLINE_CODE_EVAL_TEXT });
+    }
     const raw = result?.response?.text?.() || '';
     let parsed = null;
     try { parsed = JSON.parse(raw); } catch { /* attempt to salvage */
@@ -417,25 +444,23 @@ async function handleConversationStream(req, res) {
 
     // No API key fallback: stream a canned line and end
     if (!process.env.GEMINI_API_KEY) {
-      const followups = {
-        behavioral: 'Thanks for sharing. What was the measurable impact, and what would you do differently next time?',
-        'technical-question': 'Could you outline your approach and expected time/space complexity?',
-        'technical-evaluation': 'Let’s discuss edge cases and potential failure modes in your solution.',
-      };
-      const text = followups[state?.stage] || 'Understood. Tell me more about your decision-making process.';
+      const text = pickFallbackResponse(state);
       res.write(text);
       res.end();
-      if (session) {
-        session.conversationLog.push({ speaker: 'ai', text });
-        await session.save();
-      }
+      await persistAiMessage(session, text, state);
       return;
     }
 
     let fullText = '';
     try {
       const client = await getGenAI();
-      const { result: stream } = await runWithModel(client, (model) => model.generateContentStream({
+      if (!client) {
+        const fallbackText = pickFallbackResponse(state);
+        res.write(fallbackText);
+        fullText = fallbackText;
+        return;
+      }
+      const { result: stream, reason } = await runWithModel(client, (model) => model.generateContentStream({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.6,
@@ -445,6 +470,13 @@ async function handleConversationStream(req, res) {
           responseMimeType: 'text/plain',
         },
       }));
+      if (!stream) {
+        const fallbackText = pickFallbackResponse(state);
+        console.warn(`[Gemini] No streaming model available (reason=${reason || 'unknown'}). Using fallback response.`);
+        res.write(fallbackText);
+        fullText = fallbackText;
+        return;
+      }
       for await (const chunk of stream.stream) {
         const chunkText = chunk?.text() || '';
         if (chunkText) {
@@ -455,16 +487,13 @@ async function handleConversationStream(req, res) {
     } catch (modelErr) {
       console.error('Streaming generation error:', modelErr);
       if (!fullText) {
-        const fallback = 'I encountered an issue generating a streamed reply. Retrying briefly...';
-        res.write(fallback);
-        fullText = fallback;
+        const fallbackText = pickFallbackResponse(state);
+        res.write(fallbackText);
+        fullText = fallbackText;
       }
     } finally {
       res.end();
-      if (session && fullText) {
-        session.conversationLog.push({ speaker: 'ai', text: fullText });
-        await session.save();
-      }
+      await persistAiMessage(session, fullText, state);
     }
   } catch (err) {
     console.error('handleConversationStream fatal error:', err);
