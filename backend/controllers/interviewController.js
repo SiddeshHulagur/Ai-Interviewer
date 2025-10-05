@@ -615,9 +615,11 @@ async function handleConversationStream(req, res) {
     let aggregatePromise = null;
     let aggregatedResponse = null;
     let activeModel = null;
+    let lastFinishReason = null;
+    let client = null;
 
     try {
-      const client = await getGenAI();
+      client = await getGenAI();
       if (!client) {
         const fallbackText = pickFallbackResponse(state);
         res.write(fallbackText);
@@ -693,12 +695,38 @@ async function handleConversationStream(req, res) {
             fullText = finalText;
           }
         }
-        const finishReason = aggregated?.candidates?.[0]?.finishReason;
-        if (finishReason && finishReason !== 'STOP') {
-          console.warn(`[Gemini] Stream finished with reason=${finishReason}. Response length=${finalText.length}`);
+        lastFinishReason = aggregated?.candidates?.[0]?.finishReason || null;
+        if (lastFinishReason && lastFinishReason !== 'STOP') {
+          console.warn(`[Gemini] Stream finished with reason=${lastFinishReason}. Response length=${finalText.length}`);
         }
       } catch (aggErr) {
         console.warn('Failed to finalize aggregated Gemini response:', aggErr?.message || aggErr);
+      }
+    }
+
+    // If Gemini truncated or gave an empty response, retry with a non-streaming request to fill in the remainder
+    if ((lastFinishReason && lastFinishReason !== 'STOP') || fullText.trim().split(/\s+/).length <= 3) {
+      try {
+        const fallbackClient = client || (await getGenAI());
+        if (fallbackClient) {
+          let retryText = '';
+          if (activeModel) {
+            const retry = await activeModel.generateContent(requestPayload);
+            retryText = retry?.response?.text?.() || '';
+          } else {
+            const { result: retryResult } = await runWithModel(fallbackClient, (model) => model.generateContent(requestPayload));
+            retryText = retryResult?.response?.text?.() || '';
+          }
+          if (retryText && retryText.length > fullText.length) {
+            const remainder = retryText.slice(fullText.length);
+            if (remainder) {
+              res.write(remainder);
+              fullText = retryText;
+            }
+          }
+        }
+      } catch (retryErr) {
+        console.warn('Secondary non-streaming attempt failed:', retryErr?.message || retryErr);
       }
     }
 

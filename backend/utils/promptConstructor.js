@@ -45,10 +45,15 @@ End with exactly one clear follow-up question.
     .join('\n');
 
   let stageAppendix = '';
+  let stageSummary = '';
   if (stage === 'behavioral') {
     stageAppendix = behavioralModule;
+    stageSummary = 'You are currently running a BEHAVIORAL interview. Prioritize STAR-aligned probing about past experiences and soft skills.';
   } else if (stage === 'technical-question' || stage === 'technical-evaluation') {
     stageAppendix = technicalModule;
+    stageSummary = 'You are currently running a TECHNICAL interview. Drill into problem solving, algorithms, and trade-offs at an appropriate depth.';
+  } else {
+    stageSummary = `You are currently running a ${stage.toUpperCase()} interview. Tailor your questions accordingly.`;
   }
 
   const finalPrompt = [
@@ -56,6 +61,7 @@ End with exactly one clear follow-up question.
     historyText ? `Conversation so far:\n${historyText}` : '',
     `Context: role=${role}, experience=${experience}, difficulty=${difficulty}`,
     `Current stage: ${stage}`,
+    stageSummary,
     stageAppendix,
     `Candidate latest input: ${userInput}`,
     'Respond as the interviewer with the next message.'
