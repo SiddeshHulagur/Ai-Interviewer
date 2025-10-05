@@ -3,6 +3,97 @@ const InterviewSession = require('../models/InterviewSession');
 
 // Initialize Gemini client (use require to avoid experimental dynamic import flag issues in Jest)
 let genAI = null;
+let geminiTransport = null;
+const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com';
+const DEFAULT_GEMINI_API_VERSION = 'v1beta';
+
+function sanitizeGeminiBaseUrl(rawBase) {
+  if (!rawBase) {
+    return { baseUrl: DEFAULT_GEMINI_BASE_URL, derivedVersion: null };
+  }
+  let candidate = rawBase.trim();
+  if (!candidate) {
+    return { baseUrl: DEFAULT_GEMINI_BASE_URL, derivedVersion: null };
+  }
+  const ensureScheme = (value) => {
+    if (/^https?:\/\//i.test(value)) return value;
+    return `https://${value}`;
+  };
+  let parsed;
+  try {
+    parsed = new URL(ensureScheme(candidate));
+  } catch (err) {
+    console.warn('[Gemini] Unable to parse GEMINI_BASE_URL. Falling back to default endpoint.', err?.message || err);
+    return { baseUrl: DEFAULT_GEMINI_BASE_URL, derivedVersion: null };
+  }
+  let pathname = parsed.pathname || '';
+  pathname = pathname.replace(/:generatecontent.*$/i, '');
+  const modelsIndex = pathname.toLowerCase().indexOf('/models');
+  if (modelsIndex !== -1) {
+    pathname = pathname.slice(0, modelsIndex);
+  }
+  pathname = pathname.replace(/\/+$/, '');
+  let derivedVersion = null;
+  const versionMatch = pathname.match(/\/(v[0-9]+(?:beta)?)(?:$|\/.*)/i);
+  if (versionMatch) {
+    derivedVersion = versionMatch[1];
+    const idx = pathname.toLowerCase().lastIndexOf(`/${derivedVersion.toLowerCase()}`);
+    pathname = idx >= 0 ? pathname.slice(0, idx) : pathname;
+  }
+  pathname = pathname.replace(/\/+$/, '');
+  const sanitized = `${parsed.origin}${pathname}`;
+  return { baseUrl: sanitized || DEFAULT_GEMINI_BASE_URL, derivedVersion };
+}
+
+function getGeminiTransport() {
+  if (geminiTransport) return geminiTransport;
+  const transport = {
+    requestOptions: undefined,
+    baseUrl: DEFAULT_GEMINI_BASE_URL,
+    apiVersion: DEFAULT_GEMINI_API_VERSION,
+  };
+  const options = {};
+  const { baseUrl, derivedVersion } = sanitizeGeminiBaseUrl(process.env.GEMINI_BASE_URL);
+  if (baseUrl && baseUrl !== DEFAULT_GEMINI_BASE_URL) {
+    transport.baseUrl = baseUrl;
+    options.baseUrl = baseUrl;
+  }
+  let apiVersion = (process.env.GEMINI_API_VERSION || '').trim();
+  if (!apiVersion && derivedVersion) {
+    apiVersion = derivedVersion;
+  }
+  if (apiVersion) {
+  const sanitizedVersion = apiVersion.replace(/^\/+/, '').replace(/\/+$/, '');
+    transport.apiVersion = sanitizedVersion;
+    options.apiVersion = sanitizedVersion;
+  }
+  const timeoutRaw = (process.env.GEMINI_TIMEOUT_MS || '').trim();
+  if (timeoutRaw) {
+    const timeout = Number.parseInt(timeoutRaw, 10);
+    if (!Number.isNaN(timeout) && timeout >= 0) {
+      options.timeout = timeout;
+    }
+  }
+  transport.requestOptions = Object.keys(options).length ? options : undefined;
+  if (transport.requestOptions) {
+    console.info('[Gemini] Custom request options enabled:', JSON.stringify(transport.requestOptions));
+  }
+  geminiTransport = transport;
+  return geminiTransport;
+}
+
+function getGeminiRequestOptions() {
+  return getGeminiTransport().requestOptions;
+}
+
+function getGeminiBaseUrl() {
+  return getGeminiTransport().baseUrl;
+}
+
+function getGeminiApiVersion() {
+  return getGeminiTransport().apiVersion || DEFAULT_GEMINI_API_VERSION;
+}
+
 function getGenAI() {
   if (genAI) return genAI;
   const apiKey = process.env.GEMINI_API_KEY;
@@ -46,6 +137,16 @@ const DEFAULT_MODEL_CANDIDATES = [
   'gemini-pro',
 ];
 
+function supportsGenerativeContent(model) {
+  if (!model) return false;
+  const methods = model.supportedGenerationMethods || model.supportedMethods;
+  if (!methods) return true;
+  if (Array.isArray(methods)) {
+    return methods.some((method) => typeof method === 'string' && method.includes('generateContent'));
+  }
+  return false;
+}
+
 function sanitizeModelName(name) {
   if (typeof name !== 'string') return null;
   const trimmed = name.trim();
@@ -76,23 +177,16 @@ async function discoverModelCandidates(client) {
   attemptedDiscovery = true;
   try {
     const iterable = client.listModels?.();
-    if (!iterable) return null;
-    const supportsContent = (model) => {
-      if (!model) return false;
-      const methods = model.supportedGenerationMethods || model?.supportedMethods;
-      if (!Array.isArray(methods)) return true;
-      return methods.some((method) => typeof method === 'string' && method.includes('generateContent'));
-    };
     const found = [];
-    if (typeof iterable[Symbol.asyncIterator] === 'function') {
+    if (iterable && typeof iterable[Symbol.asyncIterator] === 'function') {
       for await (const model of iterable) {
-        if (!supportsContent(model)) continue;
+        if (!supportsGenerativeContent(model)) continue;
         const sanitized = sanitizeModelName(model?.name);
         if (sanitized) found.push(sanitized);
       }
     } else if (Array.isArray(iterable)) {
       iterable.forEach((model) => {
-        if (!supportsContent(model)) return;
+        if (!supportsGenerativeContent(model)) return;
         const sanitized = sanitizeModelName(model?.name);
         if (sanitized) found.push(sanitized);
       });
@@ -104,7 +198,62 @@ async function discoverModelCandidates(client) {
   } catch (err) {
     console.warn('[Gemini] Failed to list models:', err?.message || err);
   }
+  const httpDiscovered = await fetchGeminiModelsViaHttp();
+  if (httpDiscovered.length) {
+    discoveredModels = dedupeModels([...httpDiscovered, ...DEFAULT_MODEL_CANDIDATES]);
+    return discoveredModels;
+  }
   return null;
+}
+
+async function fetchGeminiModelsViaHttp() {
+  if (!process.env.GEMINI_API_KEY) return [];
+  const fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null;
+  if (!fetchImpl) {
+    console.warn('[Gemini] HTTP model discovery unavailable: global fetch not supported in this runtime.');
+    return [];
+  }
+  try {
+    let base = getGeminiBaseUrl() || DEFAULT_GEMINI_BASE_URL;
+    const version = (getGeminiApiVersion() || DEFAULT_GEMINI_API_VERSION).replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(base)) {
+      base = `https://${base}`;
+    }
+    let normalized = base.replace(/\/+$/, '');
+    if (version) {
+      const lower = normalized.toLowerCase();
+      const versionSegment = `/${version.toLowerCase()}`;
+      if (!lower.endsWith(versionSegment)) {
+        normalized = `${normalized}/${version}`;
+      }
+    }
+    const listUrl = `${normalized}/models`;
+    const url = new URL(listUrl);
+    if (!url.searchParams.has('key')) {
+      url.searchParams.set('key', process.env.GEMINI_API_KEY);
+    }
+  const response = await fetchImpl(url.toString());
+    if (!response.ok) {
+      const text = await response.text();
+      console.warn(`[Gemini] HTTP model discovery failed with ${response.status} ${response.statusText}: ${text}`);
+      return [];
+    }
+    const payload = await response.json();
+    const list = Array.isArray(payload?.models) ? payload.models : [];
+    const names = [];
+    for (const model of list) {
+      if (!supportsGenerativeContent(model)) continue;
+      const sanitized = sanitizeModelName(model?.name);
+      if (sanitized) names.push(sanitized);
+    }
+    if (names.length) {
+      console.info('[Gemini] Discovered models via HTTP:', names);
+    }
+    return names;
+  } catch (err) {
+    console.warn('[Gemini] HTTP model discovery error:', err?.message || err);
+    return [];
+  }
 }
 
 async function resolveModelCandidates(client) {
@@ -127,13 +276,14 @@ function isModelNotFoundError(err) {
 
 async function runWithModel(client, executor) {
   const candidates = await resolveModelCandidates(client);
+  const requestOptions = getGeminiRequestOptions();
   let lastError = null;
   let notFoundAttempts = 0;
   const totalCandidates = candidates.length;
   for (let index = 0; index < candidates.length; index += 1) {
     const modelName = candidates[index];
     try {
-      const model = client.getGenerativeModel({ model: modelName });
+      const model = client.getGenerativeModel({ model: modelName }, requestOptions);
       const result = await executor(model, modelName);
       if (index > 0) {
         console.warn(`[Gemini] Falling back to model ${modelName}`);

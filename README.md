@@ -74,6 +74,9 @@ MONGO_URI_TEST=
 JWT_SECRET=change-me
 GEMINI_API_KEY=your-google-ai-studio-key
 GEMINI_MODEL=gemini-1.5-flash-latest
+GEMINI_API_VERSION=v1beta
+GEMINI_BASE_URL=https://generativelanguage.googleapis.com
+GEMINI_TIMEOUT_MS=10000
 # Optional future integrations
 JUDGE0_API_URL=
 JUDGE0_RAPIDAPI_KEY=
@@ -87,6 +90,8 @@ Notes:
 
 - Leave `GEMINI_API_KEY` blank for offline fallback (tests override to blank automatically).
 - `GEMINI_MODEL` is optional; provide a single model or comma-separated list (e.g. `gemini-1.5-flash-latest,gemini-pro`) to control fallback order. The backend now auto-discovers available Gemini models and falls back through a safe default list if the first choice is unavailable.
+- `GEMINI_API_VERSION`, `GEMINI_BASE_URL`, and `GEMINI_TIMEOUT_MS` are optional overrides passed directly to the Google SDK. Use them if your key only has access via a different API version/endpoint or you need shorter request timeouts. Leave them blank to use library defaults (`v1beta`, public endpoint, no timeout).
+- You can paste a full Gemini REST URL (for example the one shown in Google AI Studio) into `GEMINI_BASE_URL`; the server trims `/models/...` and `:generateContent` suffixes automatically and will infer the API version segment when present. When using Vertex AI, set `GEMINI_MODEL` to the full resource name (`projects/<id>/locations/<region>/publishers/google/models/...`).
 - `VITE_API_BASE_URL` is used by the Vite frontend when deployed separately (e.g., on Vercel). Point it to your backend origin such as `https://ai-interviewer.onrender.com`. Leave blank for same-origin dev/Render single-service deploys.
 - Provide `MONGO_URI_TEST` for isolated test database.
 
