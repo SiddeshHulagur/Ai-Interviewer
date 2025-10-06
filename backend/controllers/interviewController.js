@@ -491,7 +491,8 @@ async function handleConversation(req, res) {
     return res.json({ text: responseText, state, sessionId: session?._id });
   } catch (err) {
     console.error('handleConversation error:', err);
-    return res.status(500).json({ error: 'Failed to process conversation', details: err.message });
+    const safeMsg = 'Internal error generating interviewer response.';
+    return res.status(500).json({ error: safeMsg });
   }
 }
 
@@ -773,12 +774,16 @@ async function handleConversationStream(req, res) {
           if (!streamResult?.stream) {
             throw new Error('Missing stream iterator from Gemini response');
           }
-          for await (const chunk of streamResult.stream) {
-            const chunkText = chunk?.text?.() || '';
-            if (chunkText) {
-              fullText += chunkText;
-              res.write(chunkText);
+          try {
+            for await (const chunk of streamResult.stream) {
+              const chunkText = chunk?.text?.() || '';
+              if (chunkText) {
+                fullText += chunkText;
+                res.write(chunkText);
+              }
             }
+          } catch (streamErr) {
+            console.warn('[Gemini] Stream iteration error, attempting continuation/fallback:', streamErr?.message || streamErr);
           }
         }
       }
@@ -920,12 +925,20 @@ async function handleConversationStream(req, res) {
   res.end();
     await persistAiMessage(session, fullText, state);
   } catch (err) {
-    console.error('handleConversationStream fatal error:', err);
+    console.error('handleConversationStream fatal error:', err?.message || err);
+    // Graceful fallback response if possible
     if (!res.headersSent) {
-      res.status(500).set('Content-Type', 'text/plain; charset=utf-8');
-      return res.end('[error] internal server error');
+      try {
+        const fallbackText = pickFallbackResponse({ stage: 'behavioral' });
+        res.status(200).set('Content-Type', 'text/plain; charset=utf-8');
+        res.end(fallbackText);
+      } catch {
+        res.status(500).set('Content-Type', 'text/plain; charset=utf-8');
+        res.end('[error]');
+      }
+    } else {
+      try { res.end(); } catch (_) { /* ignore */ }
     }
-  try { res.end(); } catch (e) { /* noop finalize stream */ }
   }
 }
 

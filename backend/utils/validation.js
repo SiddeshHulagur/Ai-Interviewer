@@ -19,6 +19,9 @@ const ConverseSchema = z
         role: z.string().max(80).optional(),
         experience: z.enum(['junior', 'mid-level', 'senior']).optional(),
         difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
+        phase: z.enum(['warmup','core','deep-dive','wrap-up']).optional(),
+        objective: z.string().max(300).optional(),
+        candidateSummary: z.string().max(500).optional(),
       })
       .strict()
       .default({ stage: 'behavioral' }),
