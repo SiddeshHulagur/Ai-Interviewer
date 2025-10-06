@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 
 const { validate, ConverseSchema, FinalizeSchema, CodeEvalSchema, CodeReviewSchema, CodeEvaluateSchema } = require('../utils/validation');
-const { handleConversation, finalizeInterview, codeEval, codeReview, codeEvaluate, handleConversationStream, endSession, listSessions, getSession, deleteSession, startSession, renameSession } = require('../controllers/interviewController');
+const { handleConversation, finalizeInterview, codeEval, codeReview, codeEvaluate, handleConversationStream, endSession, listSessions, getSession, deleteSession, startSession, renameSession, activeSession } = require('../controllers/interviewController');
 
 // Main interaction endpoint
 router.post('/converse', validate(ConverseSchema), handleConversation);
@@ -17,5 +17,6 @@ router.get('/sessions/:id', getSession);
 router.delete('/sessions/:id', deleteSession);
 router.post('/sessions', startSession);
 router.patch('/sessions/:id', renameSession);
+router.get('/active', activeSession);
 
 module.exports = router;

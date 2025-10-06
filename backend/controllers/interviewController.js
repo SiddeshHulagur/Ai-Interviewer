@@ -133,6 +133,24 @@ const parsedMaxTokens = Number.parseInt(process.env.INTERVIEW_MAX_OUTPUT_TOKENS 
 const MAX_OUTPUT_TOKENS = Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 100 ? parsedMaxTokens : 900;
 const CONTINUATION_MAX_ATTEMPTS = 1; // single continuation pass to reduce latency
 
+// Simple in-memory per-user throttle (best-effort; does not replace global rateLimit middleware)
+const USER_THROTTLE_WINDOW_MS = 15_000; // 15s rolling window
+const USER_THROTTLE_MAX = 8; // max 8 requests per window
+const userRequestBuckets = new Map(); // userId -> array[timestamps]
+
+function throttleUser(userId) {
+  if (!userId) return null; // skip for anonymous
+  const now = Date.now();
+  const bucket = userRequestBuckets.get(userId) || [];
+  const fresh = bucket.filter((t) => now - t < USER_THROTTLE_WINDOW_MS);
+  fresh.push(now);
+  userRequestBuckets.set(userId, fresh);
+  if (fresh.length > USER_THROTTLE_MAX) {
+    return { blocked: true, retryAfter: USER_THROTTLE_WINDOW_MS / 1000 };
+  }
+  return { blocked: false };
+}
+
 function countWords(value) {
   if (!value) return 0;
   return value
@@ -407,6 +425,11 @@ async function handleConversation(req, res) {
   try {
   const { userInput, conversationHistory: history, interviewState: state, userId } = req.validated || req.body || {};
 
+    const throttled = throttleUser(userId);
+    if (throttled?.blocked) {
+      return res.status(429).json({ error: 'Too many rapid requests. Slow down.', retryAfter: throttled.retryAfter });
+    }
+
     if (!userInput) {
       return res.status(400).json({ error: 'userInput is required' });
     }
@@ -468,6 +491,41 @@ async function handleConversation(req, res) {
         state,
       });
       responseText = expandedText;
+    }
+
+    // Lightweight post-processing: ensure we end with exactly one question (non-stream path only)
+    try {
+      if (responseText) {
+        const trimmed = responseText.trim();
+        // If there is no question mark at all, append a focused follow-up grounded in stage
+        if (!/[?]/.test(trimmed)) {
+          const followups = {
+            behavioral: 'What specific decision did you make that most influenced the outcome?',
+            'technical-question': 'Could you walk me through the edge case that worries you most?',
+            'technical-evaluation': 'What trade-off would you reconsider if performance degraded in production?',
+          };
+          const fu = followups[state?.stage] || 'What aspect deserves deeper examination?';
+          responseText = `${trimmed}\n\n${fu}`;
+        } else {
+          // Enforce single trailing question: capture the last sentence with a question mark
+            const questMatches = [...trimmed.matchAll(/[^?\n]{0,300}\?+/g)].map(m => m[0]);
+            if (questMatches.length > 1) {
+              // Keep only the last question; remove earlier question marks inside tail if they are stacked.
+              const lastQ = questMatches[questMatches.length - 1].replace(/\?{2,}$/,'?');
+              // Remove everything after lastQ occurrence and re-append lastQ cleanly
+              const idx = trimmed.lastIndexOf(lastQ);
+              if (idx !== -1) {
+                const withoutTail = trimmed.slice(0, idx + lastQ.length);
+                responseText = withoutTail;
+              }
+            } else {
+              // Normalize any multiple trailing question marks
+              responseText = trimmed.replace(/\?{2,}$/,'?');
+            }
+        }
+      }
+    } catch (ppErr) {
+      console.warn('[PostProcess] interviewer reply normalization failed:', ppErr?.message || ppErr);
     }
 
     // Persist enriched interview phase/objective (non-stream path)
@@ -698,6 +756,11 @@ async function handleConversationStream(req, res) {
       res.status(400).set('Content-Type', 'text/plain; charset=utf-8');
       return res.end('userInput is required');
     }
+    const throttled = throttleUser(userId);
+    if (throttled?.blocked) {
+      res.status(429).set('Content-Type', 'text/plain; charset=utf-8');
+      return res.end('Too many rapid requests. Please wait a moment.');
+    }
   const prompt = constructDynamicPrompt(state || {}, history || [], userInput);
 
     // Prepare response headers for streaming
@@ -910,6 +973,37 @@ async function handleConversationStream(req, res) {
       }
     }
 
+    // Post-process streaming text for single trailing question normalization
+    try {
+      let processed = fullText.trim();
+      if (processed) {
+        if (!/[?]/.test(processed)) {
+          const followups = {
+            behavioral: 'What specific decision did you make that most influenced the outcome?',
+            'technical-question': 'Could you walk me through the edge case that worries you most?',
+            'technical-evaluation': 'What trade-off would you reconsider if performance degraded in production?',
+          };
+          const fu = followups[state?.stage] || 'What aspect deserves deeper examination?';
+          processed = `${processed}\n\n${fu}`;
+          res.write(`\n\n${fu}`);
+        } else {
+          const questMatches = [...processed.matchAll(/[^?\n]{0,300}\?+/g)].map(m => m[0]);
+          if (questMatches.length > 1) {
+            const lastQ = questMatches[questMatches.length - 1].replace(/\?{2,}$/,'?');
+            const idx = processed.lastIndexOf(lastQ);
+            if (idx !== -1) {
+              processed = processed.slice(0, idx + lastQ.length);
+            }
+          } else {
+            processed = processed.replace(/\?{2,}$/,'?');
+          }
+        }
+      }
+      fullText = processed;
+    } catch (ppStreamErr) {
+      console.warn('[PostProcess] stream reply normalization failed:', ppStreamErr?.message || ppStreamErr);
+    }
+
     // Persist enriched interview phase/objective (stream path)
     try {
       if (session && state) {
@@ -1026,3 +1120,18 @@ async function renameSession(req, res) {
 }
 
 module.exports.renameSession = renameSession;
+
+// Active session state (exposes enriched interview state for frontend after streaming turns)
+async function activeSession(req, res) {
+  try {
+    const { userId } = req.query;
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const session = await InterviewSession.findOne({ userId, finalReport: { $exists: false } }).sort({ createdAt: -1 });
+    if (!session) return res.status(404).json({ error: 'No active session' });
+    return res.json({ ok: true, sessionId: session._id, interviewState: session.interviewState || {} });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to fetch active session', details: e.message });
+  }
+}
+
+module.exports.activeSession = activeSession;

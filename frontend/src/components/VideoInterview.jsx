@@ -42,6 +42,8 @@ export default function VideoInterview() {
   const [transcript, setTranscript] = useState("");
   const [messages, setMessages] = useState([]);
   const [streaming, setStreaming] = useState(false);
+  const [derivedPhase, setDerivedPhase] = useState('');
+  const [derivedObjective, setDerivedObjective] = useState('');
   const [userId, setUserId] = usePersistentUserId("demo-user");
   const [interviewState, setInterviewState] = useState({
     stage: "behavioral",
@@ -335,9 +337,17 @@ export default function VideoInterview() {
     try {
   const res=await fetch(withBase('/api/interview/converse'),{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify(payload)});
       const data=await res.json();
-      if(!res.ok) throw new Error(data?.error||'Request failed');
+      if(!res.ok){
+        if(res.status===429) {
+          show(data?.error||'Rate limited',{type:'error'});
+          return;
+        }
+        throw new Error(data?.error||'Request failed');
+      }
       const aiText=data.text||'No response.';
       setMessages(prev=>[...prev,{id:crypto.randomUUID(),speaker:'ai',text:aiText,timestamp:Date.now()}]);
+      // Pull enriched interview state (phase/objective) from active session (if userId present)
+      fetchActiveState();
       ttsSpeak(aiText);
     } catch(e){
       console.warn('Conversation error',e);
@@ -351,7 +361,14 @@ export default function VideoInterview() {
     abortControllerRef.current=controller;
     try {
   const res=await fetch(withBase('/api/interview/converse-stream'),{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify(payload),signal:controller.signal});
-      if(!res.ok||!res.body) throw new Error('Stream failed');
+      if(!res.ok||!res.body) {
+        if(res.status===429){
+          show('Too many rapid requests. Slow down.',{type:'error'});
+          setStreaming(false);
+          return;
+        }
+        throw new Error('Stream failed');
+      }
       const reader=res.body.getReader();
       const decoder=new TextDecoder('utf-8');
       let aiMsgId=null; let done=false;
@@ -363,6 +380,8 @@ export default function VideoInterview() {
     } catch(e){
       console.error('Streaming error:',e); aiText=aiText||'[Error receiving response]'; show('Streaming error: failed to receive response',{type:'error'});
     } finally { setStreaming(false); }
+    // After stream completion fetch latest derived state
+    fetchActiveState();
     ttsSpeak(aiText);
   }
   async function sendToAI(text){
@@ -370,6 +389,20 @@ export default function VideoInterview() {
     const payload=buildPayload(text);
     if(useStreaming) return streamingRequest(payload);
     return nonStreamingRequest(payload);
+  }
+
+  async function fetchActiveState(){
+    try {
+      const effectiveUserId = user?.id || userId;
+      if(!effectiveUserId) return;
+      const res = await fetch(withBase(`/api/interview/active?userId=${encodeURIComponent(effectiveUserId)}`),{credentials:'include'});
+      if(!res.ok) return; // Silent ignore
+      const data = await res.json();
+      if(data?.interviewState){
+        setDerivedPhase(data.interviewState.phase||'');
+        setDerivedObjective(data.interviewState.objective||'');
+      }
+    } catch(e){ /* ignore */ }
   }
 
   async function finalizeInterview() {
@@ -628,12 +661,14 @@ export default function VideoInterview() {
           type="text"
           placeholder="Type a message…"
           className="flex-1 px-3 py-2 rounded-lg bg-white/5 border border-white/10 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          disabled={streaming}
         />
         <button
           type="submit"
-          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500"
+          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50"
+          disabled={streaming}
         >
-          Send
+          {streaming ? 'Waiting…' : 'Send'}
         </button>
       </form>
       <div className="flex items-center gap-4 text-xs text-slate-300">
@@ -685,6 +720,18 @@ export default function VideoInterview() {
             </select>
             <FiChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-slate-400" />
           </div>
+        </div>
+        <div>
+          <label className="block text-slate-300 mb-1">Derived Phase</label>
+          <div className="px-2 py-2 rounded-lg bg-black/40 border border-white/10 text-xs min-h-[40px] flex items-center">
+            {derivedPhase || '—'}
+          </div>
+        </div>
+        <div className="col-span-2 md:col-span-1">
+          <label className="block text-slate-300 mb-1">Phase Objective</label>
+            <div className="px-2 py-2 rounded-lg bg-black/40 border border-white/10 text-[11px] leading-snug max-h-16 overflow-y-auto">
+              {derivedObjective || '—'}
+            </div>
         </div>
         <div>
           <label htmlFor="role" className="block text-slate-300 mb-1">Role</label>
@@ -746,6 +793,11 @@ export default function VideoInterview() {
         >
           {finalizing ? "Finalizing…" : "Finalize Interview"}
         </button>
+        {derivedPhase && (
+          <div className="text-xs px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-300">
+            Phase: {derivedPhase}
+          </div>
+        )}
         {finalReport && (
           <button
             onClick={() => {
