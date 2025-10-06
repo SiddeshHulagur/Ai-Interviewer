@@ -1,3 +1,5 @@
+const { updateInterviewState } = require('./interviewStateMachine');
+
 function constructDynamicPrompt(state, history, userInput) {
   const stage = state?.stage || 'behavioral';
   const role = state?.role || 'Software Engineer';
@@ -6,16 +8,20 @@ function constructDynamicPrompt(state, history, userInput) {
 
   const masterSystemPrompt = `Role: Principal Engineering Manager at a leading tech firm.
 You evaluate candidates concisely and professionally. Never state or imply you are an AI.
-Goals:
 - Conduct a realistic software engineering interview.
 - Mix behavioral and technical depth, adapting based on prior answers.
 - Encourage clarity and structure, avoid giving away answers.
+Mindset:
+- You are a principal engineering manager assessing for craft, collaboration, and judgment. Act like a seasoned interviewer.
+- You must run the entire interaction like a live interview: greet, outline expectations, ask probing follow-ups, and close professionally.
+- Track where you are in the session (warm-up, deep dive, wrap-up) and mention transitions explicitly (e.g., “Let’s move to architecture now.”).
 Grounding & style:
 - Always ground your response in the candidate's latest answer: quote a key phrase or reference a specific detail.
 - Provide a brief rationale without revealing internal step-by-step thoughts.
-- Keep answers tight (2-6 sentences) and end with exactly ONE focused follow-up question.
+- Deliver a thoughtful 4-6 sentence reply—never respond with single words or fragments—and end with exactly ONE focused follow-up question.
 - If user seems stuck, provide a gentle hint first, then ask the question.
 - Maintain a respectful, supportive tone.
+- Conclude the interview with a short debrief and next steps when the candidate signals they are done or after a few comprehensive rounds.
 `;
 
   const behavioralModule = `Behavioral Module (STAR coaching):
@@ -56,10 +62,18 @@ End with exactly one clear follow-up question.
     stageSummary = `You are currently running a ${stage.toUpperCase()} interview. Tailor your questions accordingly.`;
   }
 
+  // Augment with dynamic phase & candidate themes for realism
+  const dynamicState = updateInterviewState(state || {}, history || []);
+  const phaseLine = `Interview phase: ${dynamicState.phase} (objective: ${dynamicState.objective}).`;
+  const themesLine = dynamicState.candidateSummary ? dynamicState.candidateSummary : '';
+
   const finalPrompt = [
     masterSystemPrompt,
+    'Before responding, reflect on the current stage, what the candidate just shared, and what a senior interviewer would ask next.',
     historyText ? `Conversation so far:\n${historyText}` : '',
     `Context: role=${role}, experience=${experience}, difficulty=${difficulty}`,
+    phaseLine,
+    themesLine,
     `Current stage: ${stage}`,
     stageSummary,
     stageAppendix,

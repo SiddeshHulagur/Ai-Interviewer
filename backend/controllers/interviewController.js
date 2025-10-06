@@ -1,4 +1,5 @@
 const { constructDynamicPrompt } = require('../utils/promptConstructor');
+const { updateInterviewState } = require('../utils/interviewStateMachine');
 const InterviewSession = require('../models/InterviewSession');
 
 // Initialize Gemini client (use require to avoid experimental dynamic import flag issues in Jest)
@@ -109,9 +110,12 @@ function getGenAI() {
 }
 
 const FALLBACK_PROMPTS = {
-  behavioral: 'Thanks for sharing. What was the measurable impact, and what would you do differently next time?',
-  'technical-question': 'Could you outline your approach and expected time/space complexity?',
-  'technical-evaluation': 'Let’s discuss edge cases and potential failure modes in your solution.',
+  behavioral:
+    'Thanks for sharing. Walk me through the situation, your specific actions, the measurable outcome, and one lesson you took away. What part of that story still feels unresolved today?',
+  'technical-question':
+    'To make sure I understand, restate the problem, outline your algorithm, call out one tricky edge case, and explain the expected complexity. What trade-off would you revisit if you had more time?',
+  'technical-evaluation':
+    'Summarize the core idea behind your solution, highlight the riskiest edge case, evaluate the time and space costs, and suggest one improvement. Which assumption worries you the most?',
 };
 const OFFLINE_REVIEW_TEXT = 'Offline review: Consider adding edge case tests, improve variable naming clarity, and handle potential error paths. Provide time/space complexity and justify key trade-offs.';
 const OFFLINE_FINAL_REPORT_TEXT = 'Summary (offline): The candidate showed potential. Recommend focusing on clear STAR framing and deeper edge-case analysis. Recommendation: Leaning Hire.';
@@ -119,6 +123,100 @@ const OFFLINE_CODE_EVAL_TEXT = 'Offline evaluation: Provide time/space complexit
 
 function pickFallbackResponse(state) {
   return FALLBACK_PROMPTS[state?.stage] || 'Understood. Tell me more about your decision-making process.';
+}
+
+const parsedMinWords = Number.parseInt(process.env.MIN_INTERVIEW_RESPONSE_WORDS || '35', 10);
+const MIN_RESPONSE_WORDS = Number.isFinite(parsedMinWords) && parsedMinWords > 0 ? parsedMinWords : 35;
+const parsedMaxExpansions = Number.parseInt(process.env.MAX_INTERVIEW_RESPONSE_EXPANSIONS || '2', 10);
+const MAX_EXPANSION_ATTEMPTS = Number.isFinite(parsedMaxExpansions) && parsedMaxExpansions > 0 ? parsedMaxExpansions : 2;
+const parsedMaxTokens = Number.parseInt(process.env.INTERVIEW_MAX_OUTPUT_TOKENS || '900', 10);
+const MAX_OUTPUT_TOKENS = Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 100 ? parsedMaxTokens : 900;
+const CONTINUATION_MAX_ATTEMPTS = 1; // single continuation pass to reduce latency
+
+function countWords(value) {
+  if (!value) return 0;
+  return value
+    .toString()
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+}
+
+function needsExpansion(text) {
+  return countWords(text) < MIN_RESPONSE_WORDS;
+}
+
+function cloneGenerationPayload(payload) {
+  return {
+    ...payload,
+    contents: (payload?.contents || []).map((item) => ({
+      ...item,
+      parts: (item?.parts || []).map((part) => ({ ...part })),
+    })),
+    generationConfig: { ...(payload?.generationConfig || {}) },
+  };
+}
+
+function withExpansionInstruction(payload, attempt = 1) {
+  const cloned = cloneGenerationPayload(payload);
+  cloned.contents = [
+    ...(cloned.contents || []),
+    {
+      role: 'user',
+      parts: [
+        {
+          text:
+            attempt > 1
+              ? 'Your last attempts were too short. Provide a fully developed interviewer reply with 5-6 sentences, ground the feedback in something the candidate said, add a concrete follow-up, and avoid single-word acknowledgements.'
+              : 'Your previous draft was too short. Provide a complete interviewer reply with 4-6 sentences, cite a detail from the candidate, and end with exactly one focused follow-up question.',
+        },
+      ],
+    },
+  ];
+  const cfg = cloned.generationConfig || {};
+  cfg.maxOutputTokens = Math.max(cfg.maxOutputTokens || 0, 640);
+  cfg.temperature = Math.min(0.8, (cfg.temperature || 0.6) + 0.1);
+  cloned.generationConfig = cfg;
+  return cloned;
+}
+
+async function expandResponseIfNeeded({ client, activeModel, payload, currentText, state }) {
+  let expandedText = currentText || '';
+  let expanded = false;
+  let attempt = 0;
+
+  while (needsExpansion(expandedText) && attempt < MAX_EXPANSION_ATTEMPTS) {
+    attempt += 1;
+    const expansionPayload = withExpansionInstruction(payload, attempt);
+    try {
+      let candidate = expandedText;
+      if (activeModel && typeof activeModel.generateContent === 'function') {
+        const retry = await activeModel.generateContent(expansionPayload);
+        candidate = retry?.response?.text?.() || candidate;
+      } else if (client) {
+        const { result: retryResult } = await runWithModel(client, (model) => model.generateContent(expansionPayload));
+        candidate = retryResult?.response?.text?.() || candidate;
+      }
+      if (candidate && candidate !== expandedText) {
+        expandedText = candidate;
+        expanded = true;
+      }
+    } catch (err) {
+      console.warn(`[Gemini] Expansion attempt ${attempt} failed:`, err?.message || err);
+    }
+  }
+
+  if (needsExpansion(expandedText)) {
+    const fallback = pickFallbackResponse(state);
+    if (!expandedText) {
+      expandedText = fallback;
+    } else if (expandedText.indexOf(fallback) === -1) {
+      expandedText = `${expandedText}\n\n${fallback}`;
+    }
+  }
+
+  return { text: expandedText, expanded };
 }
 
 async function persistAiMessage(session, text, state) {
@@ -313,7 +411,7 @@ async function handleConversation(req, res) {
       return res.status(400).json({ error: 'userInput is required' });
     }
 
-    const prompt = constructDynamicPrompt(state || {}, history || [], userInput);
+  const prompt = constructDynamicPrompt(state || {}, history || [], userInput);
 
     // Persist session (if userId provided)
     let session = null;
@@ -341,31 +439,55 @@ async function handleConversation(req, res) {
     return res.json({ text: 'Offline AI unavailable response.', state, sessionId: session?._id });
   }
 
-    // Generation settings tuned for thoughtful, grounded replies
-    const { result, reason } = await runWithModel(client, (model) => model.generateContent({
+    const requestPayload = {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
-        temperature: 0.6,
-        topP: 0.9,
+        temperature: 0.65,
+        topP: 0.92,
         topK: 40,
-        maxOutputTokens: 400,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
         responseMimeType: 'text/plain',
       },
-    }));
+    };
+    // Generation settings tuned for thoughtful, grounded replies
+    const { result, reason } = await runWithModel(client, (model) => model.generateContent(requestPayload));
   if (!result) {
     const fallbackText = pickFallbackResponse(state);
     console.warn(`[Gemini] No available model (reason=${reason || 'unknown'}). Using canned follow-up.`);
     await persistAiMessage(session, fallbackText, state);
     return res.json({ text: fallbackText, state, sessionId: session?._id });
   }
-  const responseText = result?.response?.text?.() || 'I was unable to generate a response.';
+  let responseText = result?.response?.text?.() || 'I was unable to generate a response.';
+
+    if (needsExpansion(responseText)) {
+      const { text: expandedText } = await expandResponseIfNeeded({
+        client,
+        activeModel: null,
+        payload: requestPayload,
+        currentText: responseText,
+        state,
+      });
+      responseText = expandedText;
+    }
+
+    // Persist enriched interview phase/objective (non-stream path)
+    try {
+      if (session && state) {
+        const enriched = updateInterviewState(state, history || []);
+        session.interviewState = { ...session.interviewState, ...enriched };
+        await session.save();
+      }
+    } catch (persistPhaseErr) {
+      console.warn('[Interview] Failed to persist enriched phase (non-stream):', persistPhaseErr?.message || persistPhaseErr);
+    }
 
     // Integration point: technical evaluation sandbox
     if (state?.stage === 'technical-evaluation') {
       // In a future iteration, integrate with a code execution sandbox or grader API
       // Example: send code to sandbox and append results to response
     }
-    await persistAiMessage(session, responseText, state);
+  console.info(`[Gemini] Response completed (words=${countWords(responseText)})`);
+  await persistAiMessage(session, responseText, state);
     return res.json({ text: responseText, state, sessionId: session?._id });
   } catch (err) {
     console.error('handleConversation error:', err);
@@ -395,7 +517,7 @@ async function codeReview(req, res) {
     if (!process.env.GEMINI_API_KEY) {
       return res.json({ ok: true, review: OFFLINE_REVIEW_TEXT });
     }
-  const client = getGenAI();
+    const client = getGenAI();
     const prompt = [
       'You are a senior staff engineer performing a structured code review. Provide:',
       '1) High-level summary',
@@ -575,7 +697,7 @@ async function handleConversationStream(req, res) {
       res.status(400).set('Content-Type', 'text/plain; charset=utf-8');
       return res.end('userInput is required');
     }
-    const prompt = constructDynamicPrompt(state || {}, history || [], userInput);
+  const prompt = constructDynamicPrompt(state || {}, history || [], userInput);
 
     // Prepare response headers for streaming
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -605,10 +727,10 @@ async function handleConversationStream(req, res) {
     const requestPayload = {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
-        temperature: 0.6,
-        topP: 0.9,
+        temperature: 0.65,
+        topP: 0.92,
         topK: 40,
-        maxOutputTokens: 400,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
         responseMimeType: 'text/plain',
       },
     };
@@ -704,8 +826,40 @@ async function handleConversationStream(req, res) {
       }
     }
 
-    // If Gemini truncated or gave an empty response, retry with a non-streaming request to fill in the remainder
-    if ((lastFinishReason && lastFinishReason !== 'STOP') || fullText.trim().split(/\s+/).length <= 3) {
+    // Continuation: if truncated at token limit, perform one continuation request BEFORE generic expansion
+    if (lastFinishReason === 'MAX_TOKENS' && CONTINUATION_MAX_ATTEMPTS > 0) {
+      try {
+        const continuationInstruction = {
+          role: 'user',
+          parts: [{
+            text: 'Continue the previous interviewer response seamlessly. Do NOT restart; finish any incomplete sentence and add any remaining probing question. Keep total additional length to 2-4 sentences and end with exactly one follow-up question.',
+          }],
+        };
+        const continuationPayload = {
+          ...requestPayload,
+          contents: [...requestPayload.contents, continuationInstruction],
+          generationConfig: { ...requestPayload.generationConfig, maxOutputTokens: Math.min(MAX_OUTPUT_TOKENS / 2, 450) },
+        };
+        const contClient = client || await getGenAI();
+        if (contClient) {
+          const { result: contResult } = await runWithModel(contClient, (model) => model.generateContent(continuationPayload));
+          const contText = contResult?.response?.text?.() || '';
+            if (contText) {
+              const safeAppend = contText.startsWith(fullText) ? contText.slice(fullText.length) : contText;
+              if (safeAppend.trim()) {
+                res.write(safeAppend);
+                fullText += safeAppend;
+                console.info(`[Gemini] Continuation appended (+${countWords(safeAppend)} words)`);
+              }
+            }
+        }
+      } catch (contErr) {
+        console.warn('[Gemini] Continuation attempt failed:', contErr?.message || contErr);
+      }
+    }
+
+    // If Gemini truncated or response too short, retry with a non-streaming request to fill in the remainder
+    if ((lastFinishReason && lastFinishReason !== 'STOP') || needsExpansion(fullText)) {
       try {
         const fallbackClient = client || (await getGenAI());
         if (fallbackClient) {
@@ -730,7 +884,40 @@ async function handleConversationStream(req, res) {
       }
     }
 
-    res.end();
+    if (needsExpansion(fullText)) {
+      const { text: expanded, expanded: didExpand } = await expandResponseIfNeeded({
+        client,
+        activeModel,
+        payload: requestPayload,
+        currentText: fullText,
+        state,
+      });
+      if (didExpand) {
+        if (expanded.length > fullText.length) {
+          const remainder = expanded.slice(fullText.length);
+          if (remainder) {
+            res.write(remainder);
+          }
+        } else if (expanded !== fullText) {
+          res.write(`\n\n${expanded}`);
+        }
+        fullText = expanded;
+      }
+    }
+
+    // Persist enriched interview phase/objective (stream path)
+    try {
+      if (session && state) {
+        const enriched = updateInterviewState(state, history || []);
+        session.interviewState = { ...session.interviewState, ...enriched };
+        await session.save();
+      }
+    } catch (persistPhaseStreamErr) {
+      console.warn('[Interview] Failed to persist enriched phase (stream):', persistPhaseStreamErr?.message || persistPhaseStreamErr);
+    }
+
+    console.info(`[Gemini] Stream completed (words=${countWords(fullText)}, reason=${lastFinishReason || 'STOP'})`);
+  res.end();
     await persistAiMessage(session, fullText, state);
   } catch (err) {
     console.error('handleConversationStream fatal error:', err);

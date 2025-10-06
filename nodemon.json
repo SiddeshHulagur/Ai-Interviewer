@@ -1,10 +1,12 @@
 {
   "watch": ["backend/server.js", "backend/controllers", "backend/models", "backend/routes", "backend/utils"],
   "ignore": [
-  "frontend/*",
-  "frontend/**",
-  "frontend/node_modules/**",
-  "frontend/dist/**",
+    "frontend/*",
+    "frontend/**",
+    "frontend/node_modules/**",
+    "frontend/dist/**",
+    "runtime-logs/*",
+    "runtime-logs/**",
     "node_modules/*",
     "node_modules/**",
     ".git/*",
