@@ -3,26 +3,6 @@ import { BrowserRouter, Routes, Route, Link, Navigate } from 'react-router-dom';
 import InterviewScreen from './components/InterviewScreen.jsx';
 import VideoInterview from './components/VideoInterview.jsx';
 import './index.css';
-import { AuthProvider, useAuth } from './context/AuthContext.jsx';
-import ProtectedRoute from './components/ProtectedRoute.jsx';
-import LoginPage from './pages/LoginPage.jsx';
-import RegisterPage from './pages/RegisterPage.jsx';
-
-function UserBadge(){
-  const { user, logout } = useAuth() || {};
-  if(!user) return (
-    <div className="flex gap-2 text-xs">
-      <Link to="/login" className="px-2 py-1 rounded bg-white/5 border border-white/10 hover:bg-white/10">Login</Link>
-      <Link to="/register" className="px-2 py-1 rounded bg-indigo-600 border border-indigo-500 hover:bg-indigo-500">Register</Link>
-    </div>
-  );
-  return (
-    <div className="flex items-center gap-2 text-xs">
-      <span className="px-2 py-1 rounded bg-white/5 border border-white/10" title={user.email}>{user.name || user.email}</span>
-      <button onClick={logout} className="px-2 py-1 rounded bg-white/5 border border-white/10 hover:bg-white/10">Logout</button>
-    </div>
-  );
-}
 
 function Shell(){
   const [mode, setMode] = useState('chat');
@@ -41,7 +21,6 @@ function Shell(){
                 <button onClick={() => setHelpOpen(true)} className="px-3 py-1.5 rounded-lg border bg-white/5 border-white/10">Help</button>
               </nav>
             </div>
-            <UserBadge />
           </div>
         </div>
       </header>
@@ -77,7 +56,6 @@ function Shell(){
         <div className="max-w-4xl mx-auto text-xs flex flex-col md:flex-row gap-2 md:items-center justify-between text-slate-400">
           <div>
             Built by <span className="text-slate-200 font-medium">Siddesh Hulagur</span>
-            { useAuth()?.user?.isOwner && <span className="ml-2 inline-block px-2 py-0.5 rounded bg-indigo-600/80 text-white">Owner</span> }
           </div>
           <div className="flex gap-3 items-center" />
         </div>
@@ -88,18 +66,12 @@ function Shell(){
 
 function App(){
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<ProtectedRoute />}> 
-            <Route path="/" element={<Shell />} />
-          </Route>
-          <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/" element={<Shell />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
   );
 }
 
