@@ -395,7 +395,6 @@ async function runWithModel(client, executor) {
   const requestOptions = getGeminiRequestOptions();
   let lastError = null;
   let notFoundAttempts = 0;
-  const totalCandidates = candidates.length;
   for (let index = 0; index < candidates.length; index += 1) {
     const modelName = candidates[index];
     try {
@@ -412,13 +411,12 @@ async function runWithModel(client, executor) {
         console.warn(`[Gemini] Model ${modelName} unavailable (${err?.message || err}). Trying next fallback.`);
         continue;
       }
-      throw err;
+      console.warn(`[Gemini] Model ${modelName} failed (${err?.message || err}). Trying next fallback.`);
+      continue;
     }
   }
-  if (notFoundAttempts === totalCandidates) {
-    return { result: null, modelName: null, error: lastError, reason: 'model-not-found' };
-  }
-  throw lastError || new Error('No supported Gemini model available.');
+  const reason = notFoundAttempts === candidates.length ? 'model-not-found' : 'model-request-failed';
+  return { result: null, modelName: null, error: lastError, reason };
 }
 
 async function handleConversation(req, res) {
