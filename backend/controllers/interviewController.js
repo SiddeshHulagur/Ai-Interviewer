@@ -129,8 +129,8 @@ function pickFallbackResponse(state, userInput = '') {
   return `Regarding “${snippet}”, ${base.charAt(0).toLowerCase()}${base.slice(1)}`;
 }
 
-const parsedMinWords = Number.parseInt(process.env.MIN_INTERVIEW_RESPONSE_WORDS || '35', 10);
-const MIN_RESPONSE_WORDS = Number.isFinite(parsedMinWords) && parsedMinWords > 0 ? parsedMinWords : 35;
+const parsedMinWords = Number.parseInt(process.env.MIN_INTERVIEW_RESPONSE_WORDS || '12', 10);
+const MIN_RESPONSE_WORDS = Number.isFinite(parsedMinWords) && parsedMinWords > 0 ? parsedMinWords : 12;
 const parsedMaxExpansions = Number.parseInt(process.env.MAX_INTERVIEW_RESPONSE_EXPANSIONS || '2', 10);
 const MAX_EXPANSION_ATTEMPTS = Number.isFinite(parsedMaxExpansions) && parsedMaxExpansions > 0 ? parsedMaxExpansions : 2;
 const parsedMaxTokens = Number.parseInt(process.env.INTERVIEW_MAX_OUTPUT_TOKENS || '900', 10);

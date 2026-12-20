@@ -15,4 +15,10 @@ describe('constructDynamicPrompt', () => {
     const p = constructDynamicPrompt({ stage:'behavioral'}, [], 'X value');
     expect(p).toMatch(/Candidate latest input: X value/);
   });
+  test('uses concise live-interview behavior', () => {
+    const p = constructDynamicPrompt({ stage:'behavioral'}, [], 'I led a migration.');
+    expect(p).toMatch(/Ask one focused question at a time/);
+    expect(p).toMatch(/2-4 short sentences per turn/);
+    expect(p).not.toMatch(/4-6 sentence reply/);
+  });
 });
