@@ -202,6 +202,8 @@ if (process.env.NODE_ENV === 'production') {
   const hasIndex = fs.existsSync(indexPath);
 
   if (hasIndex) {
+    app.get(['/login', '/register'], (_req, res) => res.redirect(302, '/'));
+
     // Serve hashed assets explicitly and do not fall through to SPA for missing files
     app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true, fallthrough: false }));
     app.use(express.static(distPath, { maxAge: '1y', immutable: true }));
