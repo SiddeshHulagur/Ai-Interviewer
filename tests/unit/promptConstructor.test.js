@@ -21,4 +21,9 @@ describe('constructDynamicPrompt', () => {
     expect(p).toMatch(/2-4 short sentences per turn/);
     expect(p).not.toMatch(/4-6 sentence reply/);
   });
+  test('forbids analysis and structured labels in interviewer output', () => {
+    const p = constructDynamicPrompt({ stage:'behavioral'}, [], 'I led a migration.');
+    expect(p).toMatch(/Return only the words the interviewer would speak aloud/);
+    expect(p).toMatch(/Do not return headings, bullets, markdown/);
+  });
 });
