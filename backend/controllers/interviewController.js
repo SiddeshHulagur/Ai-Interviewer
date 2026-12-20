@@ -165,6 +165,20 @@ function countWords(value) {
     .filter(Boolean).length;
 }
 
+function isStructuredInterviewResponse(text) {
+  if (!text) return false;
+  const structuredMarkers = [
+    /\bRole\s*:/i,
+    /\bCandidate\s*:/i,
+    /\bContext\s*:/i,
+    /\bGoal\s*:/i,
+    /\bConstraint\s*:/i,
+    /\bDraft\s+\d*\s*:/i,
+    /^\s*[*-]\s+(Role|Candidate|Context|Goal|Constraint)\b/im,
+  ];
+  return structuredMarkers.some((pattern) => pattern.test(text));
+}
+
 function needsExpansion(text) {
   return countWords(text) < MIN_RESPONSE_WORDS;
 }
@@ -810,7 +824,6 @@ async function handleConversationStream(req, res) {
       client = await getGenAI();
       if (!client) {
         const fallbackText = pickFallbackResponse(state, userInput);
-        res.write(fallbackText);
         fullText = fallbackText;
       } else {
         const { result: streamBundle, reason } = await runWithModel(client, async (model) => ({
@@ -820,7 +833,6 @@ async function handleConversationStream(req, res) {
         if (!streamBundle) {
           const fallbackText = pickFallbackResponse(state, userInput);
           console.warn(`[Gemini] No streaming model available (reason=${reason || 'unknown'}). Using fallback response.`);
-          res.write(fallbackText);
           fullText = fallbackText;
         } else {
           const { streamResult, model: bundleModel } = streamBundle;
@@ -844,7 +856,6 @@ async function handleConversationStream(req, res) {
               const chunkText = chunk?.text?.() || '';
               if (chunkText) {
                 fullText += chunkText;
-                res.write(chunkText);
               }
             }
           } catch (streamErr) {
@@ -861,7 +872,6 @@ async function handleConversationStream(req, res) {
           if (retryText) {
             const remaining = retryText.slice(fullText.length);
             if (remaining) {
-              res.write(remaining);
               fullText = retryText;
             }
           }
@@ -871,7 +881,6 @@ async function handleConversationStream(req, res) {
       }
       if (!fullText) {
         const fallbackText = pickFallbackResponse(state, userInput);
-        res.write(fallbackText);
         fullText = fallbackText;
       }
     }
@@ -883,7 +892,6 @@ async function handleConversationStream(req, res) {
         if (finalText && finalText.length > fullText.length) {
           const remainder = finalText.slice(fullText.length);
           if (remainder) {
-            res.write(remainder);
             fullText = finalText;
           }
         }
@@ -917,7 +925,6 @@ async function handleConversationStream(req, res) {
             if (contText) {
               const safeAppend = contText.startsWith(fullText) ? contText.slice(fullText.length) : contText;
               if (safeAppend.trim()) {
-                res.write(safeAppend);
                 fullText += safeAppend;
                 console.info(`[Gemini] Continuation appended (+${countWords(safeAppend)} words)`);
               }
@@ -944,7 +951,6 @@ async function handleConversationStream(req, res) {
           if (retryText && retryText.length > fullText.length) {
             const remainder = retryText.slice(fullText.length);
             if (remainder) {
-              res.write(remainder);
               fullText = retryText;
             }
           }
@@ -966,13 +972,37 @@ async function handleConversationStream(req, res) {
         if (expanded.length > fullText.length) {
           const remainder = expanded.slice(fullText.length);
           if (remainder) {
-            res.write(remainder);
+            fullText = expanded;
           }
         } else if (expanded !== fullText) {
-          res.write(`\n\n${expanded}`);
+          fullText = expanded;
         }
-        fullText = expanded;
       }
+    }
+
+    if (isStructuredInterviewResponse(fullText) && client) {
+      try {
+        const cleanResult = activeModel
+          ? await activeModel.generateContent(requestPayload)
+          : await runWithModel(client, (model) => model.generateContent(requestPayload));
+        const cleanText = cleanResult?.response?.text?.()
+          || cleanResult?.result?.response?.text?.()
+          || '';
+        if (cleanText && !isStructuredInterviewResponse(cleanText)) {
+          fullText = cleanText;
+        }
+      } catch (cleanErr) {
+        console.warn('[Gemini] Structured stream cleanup request failed:', cleanErr?.message || cleanErr);
+      }
+    }
+
+    if (isStructuredInterviewResponse(fullText)) {
+      const cleanFallback = state?.stage === 'technical-question'
+        ? 'Could you walk me through your approach and the edge case that worries you most?'
+        : state?.stage === 'technical-evaluation'
+          ? 'Which trade-off would you reconsider if this solution were under production load?'
+          : 'Could you walk me through a specific example, including the situation and your own actions?';
+      fullText = cleanFallback;
     }
 
     // Post-process streaming text for single trailing question normalization
@@ -987,7 +1017,6 @@ async function handleConversationStream(req, res) {
           };
           const fu = followups[state?.stage] || 'What aspect deserves deeper examination?';
           processed = `${processed}\n\n${fu}`;
-          res.write(`\n\n${fu}`);
         } else {
           const questMatches = [...processed.matchAll(/[^?\n]{0,300}\?+/g)].map(m => m[0]);
           if (questMatches.length > 1) {
@@ -1018,7 +1047,8 @@ async function handleConversationStream(req, res) {
     }
 
     console.info(`[Gemini] Stream completed (words=${countWords(fullText)}, reason=${lastFinishReason || 'STOP'})`);
-  res.end();
+    res.write(fullText);
+    res.end();
     await persistAiMessage(session, fullText, state);
   } catch (err) {
     console.error('handleConversationStream fatal error:', err?.message || err);
