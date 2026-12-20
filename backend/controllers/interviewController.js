@@ -803,7 +803,6 @@ async function handleConversationStream(req, res) {
       return;
     }
 
-    let fullText = '';
     const requestPayload = {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
@@ -814,6 +813,38 @@ async function handleConversationStream(req, res) {
         responseMimeType: 'text/plain',
       },
     };
+
+    // A complete, validated response is more reliable for this public live app than
+    // forwarding partial model chunks that can expose analysis or arrive malformed.
+    try {
+      const client = await getGenAI();
+      const { result } = await runWithModel(client, (model) => model.generateContent(requestPayload));
+      let text = result?.response?.text?.() || '';
+      if (isStructuredInterviewResponse(text) || !text.trim()) {
+        text = pickFallbackResponse(state, userInput);
+      }
+      if (!/[?]/.test(text)) {
+        const followups = {
+          behavioral: 'What specific decision did you make that most influenced the outcome?',
+          'technical-question': 'Could you walk me through the edge case that worries you most?',
+          'technical-evaluation': 'What trade-off would you reconsider if performance degraded in production?',
+        };
+        text = `${text.trim()}\n\n${followups[state?.stage] || 'What aspect deserves deeper examination?'}`;
+      }
+      res.write(text.trim());
+      res.end();
+      await persistAiMessage(session, text.trim(), state);
+      return;
+    } catch (streamResponseErr) {
+      console.warn('[Gemini] Buffered stream response failed:', streamResponseErr?.message || streamResponseErr);
+      const text = pickFallbackResponse(state, userInput);
+      res.write(text);
+      res.end();
+      await persistAiMessage(session, text, state);
+      return;
+    }
+
+    let fullText = '';
     let aggregatePromise = null;
     let aggregatedResponse = null;
     let activeModel = null;

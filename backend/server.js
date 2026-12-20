@@ -100,9 +100,12 @@ app.use('/api/', limiter);
 // Health check
 app.get('/api/health', (_req, res) => {
   const hasDist = fs.existsSync(path.join(FRONTEND_DIST, 'index.html'));
+  const databaseStates = ['disconnected', 'connected', 'connecting', 'disconnecting'];
+  const database = databaseStates[mongoose.connection.readyState] || 'unknown';
   res.json({
-    status: 'ok',
+    status: database === 'connected' || !process.env.MONGO_URI ? 'ok' : 'degraded',
     service: 'AI Interviewer API',
+    database,
     env: {
       mongoUriSet: Boolean(process.env.MONGO_URI),
       geminiKeySet: Boolean(process.env.GEMINI_API_KEY),
