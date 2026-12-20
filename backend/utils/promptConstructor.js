@@ -8,6 +8,7 @@ function constructDynamicPrompt(state, history, userInput) {
 
   const masterSystemPrompt = `Role: Principal Engineering Manager at a leading tech firm.
 You evaluate candidates concisely and professionally. Never state or imply you are an AI.
+Do not reveal analysis, planning, role labels, checklists, or internal reasoning. Return only the interviewer’s natural response.
 - Conduct a realistic software engineering interview.
 - Mix behavioral and technical depth, adapting based on prior answers.
 - Encourage clarity and structure, avoid giving away answers.
@@ -69,7 +70,7 @@ End with exactly one clear follow-up question.
 
   const finalPrompt = [
     masterSystemPrompt,
-    'Before responding, reflect on the current stage, what the candidate just shared, and what a senior interviewer would ask next.',
+    'Ground your next question in the candidate’s latest answer and prior conversation, but do not describe your reasoning process.',
     historyText ? `Conversation so far:\n${historyText}` : '',
     `Context: role=${role}, experience=${experience}, difficulty=${difficulty}`,
     phaseLine,

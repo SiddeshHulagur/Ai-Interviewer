@@ -121,8 +121,12 @@ const OFFLINE_REVIEW_TEXT = 'Offline review: Consider adding edge case tests, im
 const OFFLINE_FINAL_REPORT_TEXT = 'Summary (offline): The candidate showed potential. Recommend focusing on clear STAR framing and deeper edge-case analysis. Recommendation: Leaning Hire.';
 const OFFLINE_CODE_EVAL_TEXT = 'Offline evaluation: Provide time/space complexity, list at least 2 edge cases, add error handling, and ensure consistent naming. Include tests for empty / large inputs.';
 
-function pickFallbackResponse(state) {
-  return FALLBACK_PROMPTS[state?.stage] || 'Understood. Tell me more about your decision-making process.';
+function pickFallbackResponse(state, userInput = '') {
+  const base = FALLBACK_PROMPTS[state?.stage] || 'Understood. Tell me more about your decision-making process.';
+  const detail = String(userInput || '').trim();
+  if (!detail) return base;
+  const snippet = detail.length > 90 ? `${detail.slice(0, 87).trim()}…` : detail;
+  return `Regarding “${snippet}”, ${base.charAt(0).toLowerCase()}${base.slice(1)}`;
 }
 
 const parsedMinWords = Number.parseInt(process.env.MIN_INTERVIEW_RESPONSE_WORDS || '35', 10);
@@ -226,7 +230,7 @@ async function expandResponseIfNeeded({ client, activeModel, payload, currentTex
   }
 
   if (needsExpansion(expandedText)) {
-    const fallback = pickFallbackResponse(state);
+    const fallback = pickFallbackResponse(state, userInput);
     if (!expandedText) {
       expandedText = fallback;
     } else if (expandedText.indexOf(fallback) === -1) {
@@ -449,7 +453,7 @@ async function handleConversation(req, res) {
 
     // Fallback for local dev without API key
     if (!process.env.GEMINI_API_KEY) {
-      const responseText = pickFallbackResponse(state);
+      const responseText = pickFallbackResponse(state, userInput);
       await persistAiMessage(session, responseText, state);
       return res.json({ text: responseText, state, sessionId: session?._id });
     }
@@ -473,7 +477,7 @@ async function handleConversation(req, res) {
     // Generation settings tuned for thoughtful, grounded replies
     const { result, reason } = await runWithModel(client, (model) => model.generateContent(requestPayload));
   if (!result) {
-    const fallbackText = pickFallbackResponse(state);
+    const fallbackText = pickFallbackResponse(state, userInput);
     console.warn(`[Gemini] No available model (reason=${reason || 'unknown'}). Using canned follow-up.`);
     await persistAiMessage(session, fallbackText, state);
     return res.json({ text: fallbackText, state, sessionId: session?._id });
@@ -778,7 +782,7 @@ async function handleConversationStream(req, res) {
 
     // No API key fallback: stream a canned line and end
     if (!process.env.GEMINI_API_KEY) {
-      const text = pickFallbackResponse(state);
+      const text = pickFallbackResponse(state, userInput);
       res.write(text);
       res.end();
       await persistAiMessage(session, text, state);
@@ -805,7 +809,7 @@ async function handleConversationStream(req, res) {
     try {
       client = await getGenAI();
       if (!client) {
-        const fallbackText = pickFallbackResponse(state);
+        const fallbackText = pickFallbackResponse(state, userInput);
         res.write(fallbackText);
         fullText = fallbackText;
       } else {
@@ -814,7 +818,7 @@ async function handleConversationStream(req, res) {
           streamResult: await model.generateContentStream(requestPayload),
         }));
         if (!streamBundle) {
-          const fallbackText = pickFallbackResponse(state);
+          const fallbackText = pickFallbackResponse(state, userInput);
           console.warn(`[Gemini] No streaming model available (reason=${reason || 'unknown'}). Using fallback response.`);
           res.write(fallbackText);
           fullText = fallbackText;
@@ -866,7 +870,7 @@ async function handleConversationStream(req, res) {
         }
       }
       if (!fullText) {
-        const fallbackText = pickFallbackResponse(state);
+        const fallbackText = pickFallbackResponse(state, userInput);
         res.write(fallbackText);
         fullText = fallbackText;
       }

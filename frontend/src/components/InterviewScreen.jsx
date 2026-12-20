@@ -88,7 +88,7 @@ export default function InterviewScreen() {
           credentials: 'include',
           body: JSON.stringify({
             userInput: text,
-            conversationHistory: newMessages,
+            conversationHistory: messages,
             interviewState,
             userId: user?.id || userId,
           }),
@@ -107,7 +107,7 @@ export default function InterviewScreen() {
             setMessages((prev) => prev.map((m) => (m.timestamp === aiId ? { ...m, text: accum } : m)));
         }
       } else {
-  const resp = await axiosClient.post('/api/interview/converse', { userInput: text, conversationHistory: newMessages, interviewState, userId: user?.id || userId });
+  const resp = await axiosClient.post('/api/interview/converse', { userInput: text, conversationHistory: messages, interviewState, userId: user?.id || userId });
         const aiText = resp?.data?.text || 'No response received.';
         setMessages((prev) => [...prev, { speaker: 'ai', text: aiText, timestamp: Date.now() }]);
         if (resp?.data?.state) setInterviewState(resp.data.state);
